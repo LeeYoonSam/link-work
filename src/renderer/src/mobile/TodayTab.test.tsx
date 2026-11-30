@@ -187,6 +187,33 @@ describe('TodayContent', () => {
     expect(html).toContain('data-stale="false"')
   })
 
+  it('릴리스 트레인: 오늘 두 버전의 일을 한 줄로, 뒤 버전의 QA·배포일을 보인다', () => {
+    const base = dashboard()
+    const release = {
+      ...base.release!,
+      dDay: 0,
+      date: '2026-11-19',
+      phase: 'release_day' as const,
+      train: {
+        from: '2026-11-17',
+        to: '2026-11-30',
+        lanes: [
+          { version: '1.4.0', date: '2026-11-19', qaStart: '2026-11-17', qaEnd: '2026-11-18', isNext: true },
+          { version: '1.5.0', date: '2026-11-24', qaStart: '2026-11-19', qaEnd: '2026-11-23', isNext: false }
+        ],
+        events: [
+          { id: 'old', title: '지난 행사', start: '2026-11-17', end: '2026-11-18' },
+          { id: 'bf', title: '블프 본 이벤트', start: '2026-11-19', end: '2026-11-20' }
+        ]
+      }
+    }
+    const html = renderToStaticMarkup(<TodayContent {...props({ snapshot: snapshot({ dashboard: dashboard({ release }) }) })} />)
+    expect(html).toContain('<strong>오늘</strong> 1.4.0 배포 · 1.5.0 QA 시작 · 블프 본 이벤트')
+    expect(html).toContain('일정 블프 본 이벤트 · 11/19~11/20')
+    expect(html).not.toContain('지난 행사')
+    expect(html).toMatch(/이어서 <span class="m-mono">1.5.0<\/span> · QA 11\/19~11\/23 · 배포 11\/24\(화\)/)
+  })
+
   it('publishedAt 이 5분 넘게 오래되면 경고 표시', () => {
     const html = renderToStaticMarkup(<TodayContent {...props({ snapshot: snapshot({ publishedAt: '2026-11-19T01:20:00Z' }) })} />)
     expect(html).toContain('data-stale="true"')

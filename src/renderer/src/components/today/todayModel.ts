@@ -20,6 +20,7 @@ import {
   issuesInRelease,
   releaseRiskKeys,
   resolveNextRelease,
+  trainToday,
   shiftDay,
   toJiraRow,
   type JiraRow,
@@ -574,9 +575,12 @@ function ruleHeadline(
   const parts: string[] = []
   if (release) {
     const label = release.version ? `${release.version} ` : ''
-    if (release.dDay === 0) parts.push(`오늘 ${label}배포.`)
-    else if (release.qaStart === today) parts.push(`오늘 QA 시작, 배포 ${dDayText(release.dDay)}.`)
-    else if (release.phase === 'qa') parts.push(`QA 중, 배포 ${dDayText(release.dDay)}.`)
+    // 배포일에 다음 버전 QA 가 시작되는 겹침을 같은 줄에 말한다
+    const nextQaStart = trainToday(release.train, today).find((t) => t.kind === 'qa_start' && t.date !== release.date)
+    const nextQa = nextQaStart ? `, ${nextQaStart.version ?? '다음 버전'} QA 시작` : ''
+    if (release.dDay === 0) parts.push(`오늘 ${label}배포${nextQa}.`)
+    else if (release.qaStart === today) parts.push(`오늘 ${label}QA 시작, 배포 ${dDayText(release.dDay)}.`)
+    else if (release.phase === 'qa') parts.push(`${label}QA 중, 배포 ${dDayText(release.dDay)}.`)
     else parts.push(`${label}배포 ${dDayText(release.dDay)}.`)
   }
   if (riskCount > 0) parts.push(`배포 포함 미완 ${riskCount}건이 남았어요.`)

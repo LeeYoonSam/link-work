@@ -25,13 +25,14 @@ export interface ReleaseCalendarEvent {
 }
 
 const RELEASE_TITLE_RE = /^app\s*release\b/i
-const QA_TITLE_RE = /^\[qa\]/i
+// '[QA]' 만 있거나 release·버전이 함께 든 제목만 배포 QA 다. '[QA] 블프 본 이벤트' 같은 행사 QA 는 배포 QA 가 아니다
+const QA_TITLE_RE = /^\[qa\]\s*(?:$|.*(?:release|\d+\.\d+\.\d+))/i
 const TRAIN_TITLE_RE = /release\s*train/i
 const TITLE_VERSION_RE = /v?(\d+\.\d+\.\d+)/i
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /**
- * 종일 일정만 본다. 'App Release(v4.177.0)' → release, '[QA] Release Train' → qa.
+ * 종일 일정만 본다. 'App Release(v4.177.0)' → release, '[QA] Release Train' → qa. '[QA] 블프 본 이벤트' 는 둘 다 아니다(행사).
  * 시간 있는 회의(예: 'Release Train 회고')는 배포 일정이 아니다.
  */
 export function classifyReleaseEvent(e: CalendarEvent): ReleaseCalendarEvent | null {
@@ -129,6 +130,41 @@ export interface NextRelease {
   /** 위험 행 전부 + 나머지 상한 RELEASE_ROW_LIMIT. 완료는 넣지 않는다 */
   rows: JiraRow[]
   moreCount: number
+  /**
+   * 릴리스 트레인 타임라인. 다음 배포와 그 뒤 배포(최대 TRAIN_LANE_LIMIT)를 버전별 레인으로 둔다.
+   * 배포일에 다음 버전 QA 가 시작되는 겹침을 한눈에 보이려는 데이터다. 계약 뒤에 추가해 선택이다
+   */
+  train?: ReleaseTrain
+}
+
+/** 타임라인의 버전 한 줄. QA 는 그 배포에 묶인 QA 일정들을 합친 구간이다 */
+export interface TrainLane {
+  version: string | null
+  /** 배포일 YYYY-MM-DD */
+  date: string
+  qaStart: string | null
+  qaEnd: string | null
+  /** 카드의 다음 배포 레인 */
+  isNext: boolean
+}
+
+/** 타임라인의 행사 한 건. 배포 일정이 있는 캘린더(Tech 등)의 배포·QA 트레인이 아닌 종일 일정이다 */
+export interface TrainEvent {
+  id: string
+  title: string
+  /** YYYY-MM-DD */
+  start: string
+  /** 포함 종료일 YYYY-MM-DD */
+  end: string
+}
+
+export interface ReleaseTrain {
+  /** 타임라인 첫날·마지막 날(포함) YYYY-MM-DD */
+  from: string
+  to: string
+  lanes: TrainLane[]
+  /** 범위에 걸친 행사. 시작일 순, 상한 TRAIN_EVENT_LIMIT. 옛 스냅샷에는 없다 */
+  events?: TrainEvent[]
 }
 
 export interface ReleaseModelInput {
@@ -142,6 +178,14 @@ export interface ReleaseModelInput {
 export const RELEASE_ROW_LIMIT = 3
 /** QA 일정이 배포일보다 이만큼 앞에서 끝나도 그 배포의 QA 로 본다 */
 const QA_GAP_DAYS = 4
+/** 타임라인 레인 수 상한(다음 배포 포함) */
+export const TRAIN_LANE_LIMIT = 3
+/** 타임라인 행사 상한 */
+export const TRAIN_EVENT_LIMIT = 6
+/** 타임라인 최소 일수. 주말을 끼운 두 번의 배포가 들어가는 길이다 */
+const TRAIN_MIN_DAYS = 14
+/** 타임라인은 오늘보다 이만큼 앞에서까지 시작한다(끝난 QA 를 맥락으로 보인다) */
+const TRAIN_LOOKBACK_DAYS = 6
 
 const emptyMine = (): ReleaseMine => ({ total: 0, done: 0, review: 0, progress: 0, todo: 0 })
 
@@ -229,6 +273,104 @@ const ROW_ORDER = (row: JiraRow): number =>
   row.statusCategory === 'indeterminate' ? (row.review ? 1 : 0) : row.statusCategory === 'new' ? 2 : 3
 
 /**
+ * QA 일정을 배포에 묶는다. QA 는 끝난 날 이후 가장 가까운 배포(같은 날 포함)의 것이다.
+ * 배포일에 다음 버전 QA 가 시작되는 트레인(12/3 배포 + QA 12/3~12/7 → 12/8 배포)을 앞 배포에 붙이지 않으려는 규칙이다.
+ * 끝난 날과 배포일 사이가 QA_GAP_DAYS 를 넘으면 어느 배포에도 묶지 않는다. 한 배포에 QA 가 여럿이면 처음~끝으로 합친다.
+ * releases 는 시작일 오름차순이다. 돌려주는 키는 배포일이다.
+ */
+function assignQa(
+  releases: ReleaseCalendarEvent[],
+  qas: ReleaseCalendarEvent[]
+): Map<string, { start: string; end: string }> {
+  const out = new Map<string, { start: string; end: string }>()
+  for (const qa of qas) {
+    const target = releases.find((r) => r.start >= qa.endInclusive)
+    if (!target || dayDiff(qa.endInclusive, target.start) > QA_GAP_DAYS) continue
+    const cur = out.get(target.start)
+    out.set(
+      target.start,
+      cur
+        ? { start: qa.start < cur.start ? qa.start : cur.start, end: qa.endInclusive > cur.end ? qa.endInclusive : cur.end }
+        : { start: qa.start, end: qa.endInclusive }
+    )
+  }
+  return out
+}
+
+/** 같은 날 배포 일정이 둘이면 버전이 적힌 쪽 하나만 남긴다. 시작일 오름차순 */
+function dedupeReleases(list: ReleaseCalendarEvent[]): ReleaseCalendarEvent[] {
+  const sorted = [...list].sort((a, b) => a.start.localeCompare(b.start) || (a.version ? 0 : 1) - (b.version ? 0 : 1))
+  return sorted.filter((e, i) => i === 0 || sorted[i - 1].start !== e.start)
+}
+
+/**
+ * 타임라인에 올릴 행사. 배포 일정이 온 캘린더(Tech 등)의 종일 일정 중 배포·QA 트레인이 아닌 것이다.
+ * 개인 캘린더의 휴가·기념일이 섞이지 않게 캘린더로 거른다. 배포 일정이 없으면 행사도 없다
+ */
+export function trainEvents(events: CalendarEvent[]): TrainEvent[] {
+  const releaseCals = new Set(
+    events.filter((e) => classifyReleaseEvent(e)?.kind === 'release').map((e) => e.calendarId ?? 'primary')
+  )
+  if (releaseCals.size === 0) return []
+  const out: TrainEvent[] = []
+  for (const e of events) {
+    if (!e.allDay || classifyReleaseEvent(e)) continue
+    if (!releaseCals.has(e.calendarId ?? 'primary')) continue
+    const start = e.start.slice(0, 10)
+    if (!DATE_RE.test(start)) continue
+    const endRaw = (e.end ?? '').slice(0, 10)
+    const endIncl = DATE_RE.test(endRaw) ? shiftDay(endRaw, -1) : start
+    const title = (e.summary ?? '').trim()
+    if (!title) continue
+    out.push({ id: e.id, title, start, end: endIncl < start ? start : endIncl })
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end) || a.title.localeCompare(b.title))
+}
+
+/** 레인들로 타임라인 범위를 정하고, 범위 밖에서 시작하는 뒤 레인은 뺀다. 첫 레인이 다음 배포다 */
+function buildTrain(lanes: TrainLane[], events: TrainEvent[], today: string): ReleaseTrain {
+  const next = lanes[0]
+  const earliest = next.qaStart && next.qaStart < today ? next.qaStart : today
+  const floor = shiftDay(today, -TRAIN_LOOKBACK_DAYS)
+  const from = earliest < floor ? floor : earliest
+  const minTo = shiftDay(from, TRAIN_MIN_DAYS - 1)
+  const to = next.date > minTo ? next.date : minTo
+  const kept = lanes.filter((l, i) => i === 0 || (l.qaStart ?? l.date) <= to).slice(0, TRAIN_LANE_LIMIT)
+  const shown = events.filter((e) => e.end >= from && e.start <= to).slice(0, TRAIN_EVENT_LIMIT)
+  return { from, to, lanes: kept, events: shown }
+}
+
+export type TrainTodayKind = 'release' | 'qa_start' | 'qa_end' | 'qa' | 'event'
+
+export interface TrainTodayItem {
+  /** 배포 레인의 버전. 행사면 null */
+  version: string | null
+  /** 배포 레인의 배포일. 행사면 행사 시작일 */
+  date: string
+  kind: TrainTodayKind
+  /** 행사 제목. 배포 레인이면 없다 */
+  title?: string
+}
+
+/** 오늘 각 레인·행사에서 일어나는 일. 배포 → QA 시작 → QA 마지막 날 → QA 중 → 행사 순 */
+export function trainToday(train: ReleaseTrain | undefined, today: string): TrainTodayItem[] {
+  if (!train) return []
+  const order: Record<TrainTodayKind, number> = { release: 0, qa_start: 1, qa_end: 2, qa: 3, event: 4 }
+  const out: TrainTodayItem[] = []
+  for (const l of train.lanes) {
+    if (l.date === today) out.push({ version: l.version, date: l.date, kind: 'release' })
+    if (l.qaStart && l.qaEnd && l.qaStart <= today && today <= l.qaEnd) {
+      const kind: TrainTodayKind = l.qaStart === today ? 'qa_start' : l.qaEnd === today ? 'qa_end' : 'qa'
+      out.push({ version: l.version, date: l.date, kind })
+    }
+  }
+  for (const e of train.events ?? []) {
+    if (e.start <= today && today <= e.end) out.push({ version: null, date: e.start, kind: 'event', title: e.title })
+  }
+  return out.sort((a, b) => order[a.kind] - order[b.kind])
+}
+
+/**
  * 다음 배포를 정한다.
  * (a) 오늘 이후 가장 가까운 캘린더 배포 일정 (b) 오늘 이후 가장 가까운 정식 버전 Jira 릴리스.
  * released 플래그는 보지 않는다(날짜가 미래인데 released=1 인 릴리스가 있다).
@@ -238,27 +380,40 @@ const ROW_ORDER = (row: JiraRow): number =>
 export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null {
   const { today, events, notes, snapshot } = input
   const classified = events.map(classifyReleaseEvent).filter((e): e is ReleaseCalendarEvent => e !== null)
-  const calReleases = classified
-    .filter((e) => e.kind === 'release' && e.start >= today)
-    // 같은 날 일정이 둘이면 버전이 적힌 쪽
-    .sort((a, b) => a.start.localeCompare(b.start) || (a.version ? 0 : 1) - (b.version ? 0 : 1))
+  // QA 를 묶을 때는 지난 배포도 본다. 지난 배포의 QA 가 다음 배포에 붙지 않게 한다
+  const allReleases = dedupeReleases(classified.filter((e) => e.kind === 'release'))
+  const qaByRelease = assignQa(
+    allReleases,
+    classified.filter((e) => e.kind === 'qa')
+  )
+  const calReleases = allReleases.filter((e) => e.start >= today)
   const candidates = noteCandidates(notes, today)
   const cal = calReleases[0] ?? null
 
   let base: Pick<NextRelease, 'version' | 'date' | 'linked' | 'qaStart' | 'qaEnd'>
   let note: ReleaseNoteSummary | null
+  let lanes: TrainLane[]
   if (cal) {
     note = matchNote(cal, notes, candidates)
-    const qa = classified
-      .filter((e) => e.kind === 'qa' && e.start <= cal.start && e.endInclusive >= shiftDay(cal.start, -QA_GAP_DAYS))
-      .sort((a, b) => b.start.localeCompare(a.start))[0]
+    const qa = qaByRelease.get(cal.start)
     base = {
       version: note ? normalizeVersion(note.version_name) : cal.version,
       date: cal.start,
       linked: note !== null,
       qaStart: qa?.start ?? null,
-      qaEnd: qa?.endInclusive ?? null
+      qaEnd: qa?.end ?? null
     }
+    lanes = calReleases.map((e, i) => {
+      const n = i === 0 ? note : matchNote(e, notes, candidates)
+      const q = qaByRelease.get(e.start)
+      return {
+        version: n ? normalizeVersion(n.version_name) : e.version,
+        date: e.start,
+        qaStart: q?.start ?? null,
+        qaEnd: q?.end ?? null,
+        isNext: i === 0
+      }
+    })
   } else {
     note = candidates[0] ?? null
     if (!note) return null
@@ -269,6 +424,13 @@ export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null
       qaStart: null,
       qaEnd: null
     }
+    lanes = candidates.map((n, i) => ({
+      version: normalizeVersion(n.version_name),
+      date: n.release_date!.slice(0, 10),
+      qaStart: null,
+      qaEnd: null,
+      isNext: i === 0
+    }))
   }
 
   const dDay = dayDiff(today, base.date)
@@ -285,7 +447,8 @@ export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null
     mineKnown: !!snapshot && !!snapshot.myAccountId,
     mine: emptyMine(),
     rows: [],
-    moreCount: 0
+    moreCount: 0,
+    train: buildTrain(lanes, trainEvents(events), today)
   }
 
   // 포함 이슈는 Jira 릴리스와 연결됐을 때만 센다. 내 계정을 모르면 "내 작업"이 없다

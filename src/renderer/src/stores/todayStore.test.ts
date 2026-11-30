@@ -44,7 +44,7 @@ type RangeFn = (from: string, to: string, force: boolean) => unknown
 
 let api: { calendar: { range: Fn }; meetingNotes: { list: Fn } }
 
-const { useTodayStore, resetTodayStoreInternals, calendarRange, CALENDAR_RANGE_DAYS } = await import('./todayStore')
+const { useTodayStore, resetTodayStoreInternals, calendarRange, CALENDAR_RANGE_DAYS, CALENDAR_LOOKBACK_DAYS } = await import('./todayStore')
 const { previousWorkRange } = await import('../components/today/yesterdayModel')
 
 /** 오늘 범위 요청인가(지난 근무일 요청과 구분) */
@@ -69,9 +69,9 @@ beforeEach(() => {
 })
 
 describe('calendarRange', () => {
-  it('오늘 로컬 0시부터 21일', () => {
+  it('오늘 로컬 0시 7일 전부터 오늘 +21일까지', () => {
     const r = calendarRange(new Date(2026, 10, 19, 11, 20))
-    expect(new Date(r.from).getTime()).toBe(new Date(2026, 10, 19).getTime())
+    expect(new Date(r.from).getTime()).toBe(new Date(2026, 10, 19 - CALENDAR_LOOKBACK_DAYS).getTime())
     expect(new Date(r.to).getTime()).toBe(new Date(2026, 10, 19 + CALENDAR_RANGE_DAYS).getTime())
   })
 })

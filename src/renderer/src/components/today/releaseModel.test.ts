@@ -5,6 +5,8 @@ import {
   normalizeVersion,
   resolveNextRelease,
   releaseRiskKeys,
+  trainEvents,
+  trainToday,
   RELEASE_ROW_LIMIT
 } from './releaseModel'
 
@@ -214,5 +216,101 @@ describe('resolveNextRelease — 내 작업', () => {
     const r = resolveNextRelease({ today: TODAY, events: REAL_EVENTS, notes: REAL_NOTES, snapshot: snap(issues, null) })!
     expect(r.mine.total).toBe(0)
     expect(releaseRiskKeys(r, TODAY)).toEqual([])
+  })
+})
+
+// 실제 캘린더(2026-11-30 기준): 배포일에 다음 버전 QA 가 시작되는 트레인. 종료일은 배타
+const TRAIN_EVENTS: CalendarEvent[] = [
+  allDay('q1', '[QA] Release Train', '2026-11-19', '2026-11-24'),
+  allDay('r1', ' App Release(v4.177.0)', '2026-11-24', '2026-11-25'),
+  allDay('q2', '[QA] Release Train', '2026-11-25', '2026-11-27'),
+  allDay('r2', 'App Release(v4.178.0)', '2026-11-30', '2026-12-01'),
+  allDay('q3', '[QA] Release Train', '2026-12-01', '2026-12-03'),
+  allDay('r3', 'App Release(v4.179.0)', '2026-12-03', '2026-12-04'),
+  allDay('q4', '[QA] Release Train', '2026-12-03', '2026-12-08'),
+  allDay('r4', 'App Release(v4.180.0)', '2026-12-08', '2026-12-09'),
+  allDay('q5', '[QA] Release Train', '2026-12-08', '2026-12-10')
+]
+
+describe('resolveNextRelease — 릴리스 트레인', () => {
+  it('11/30: 지난 QA(11/25~26)를 4.178.0 에 묶고, 뒤 버전을 레인으로 둔다', () => {
+    const r = resolveNextRelease({ today: '2026-11-30', events: TRAIN_EVENTS, notes: [], snapshot: null })!
+    expect(r).toMatchObject({ version: '4.178.0', qaStart: '2026-11-25', qaEnd: '2026-11-26', phase: 'release_day' })
+    expect(r.train).toEqual({
+      from: '2026-11-25',
+      to: '2026-12-08',
+      lanes: [
+        { version: '4.178.0', date: '2026-11-30', qaStart: '2026-11-25', qaEnd: '2026-11-26', isNext: true },
+        { version: '4.179.0', date: '2026-12-03', qaStart: '2026-12-01', qaEnd: '2026-12-02', isNext: false },
+        { version: '4.180.0', date: '2026-12-08', qaStart: '2026-12-03', qaEnd: '2026-12-07', isNext: false }
+      ],
+      events: []
+    })
+    expect(trainToday(r.train, '2026-11-30')).toEqual([{ version: '4.178.0', date: '2026-11-30', kind: 'release' }])
+  })
+
+  it('12/3: 배포일에 시작한 QA(12/3~12/7)는 4.179.0 이 아니라 4.180.0 의 것이다', () => {
+    const r = resolveNextRelease({ today: '2026-12-03', events: TRAIN_EVENTS, notes: [], snapshot: null })!
+    expect(r).toMatchObject({ version: '4.179.0', qaStart: '2026-12-01', qaEnd: '2026-12-02', phase: 'release_day' })
+    expect(r.train!.lanes[1]).toMatchObject({ version: '4.180.0', qaStart: '2026-12-03', qaEnd: '2026-12-07' })
+    expect(trainToday(r.train, '2026-12-03')).toEqual([
+      { version: '4.179.0', date: '2026-12-03', kind: 'release' },
+      { version: '4.180.0', date: '2026-12-08', kind: 'qa_start' }
+    ])
+  })
+
+  it('배포 사이가 QA_GAP_DAYS 보다 멀면 QA 를 묶지 않고, 레인은 버전 없는 배포도 날짜로 Jira 와 맞춘다', () => {
+    const events = [allDay('q', '[QA] Release Train', '2026-12-01', '2026-12-02'), allDay('r', 'App Release', '2026-12-10', '2026-12-11')]
+    const notes = [note({ id: 1, version_name: '4.181.0', release_date: '2026-12-10' })]
+    const r = resolveNextRelease({ today: '2026-11-30', events, notes, snapshot: null })!
+    expect(r.qaStart).toBeNull()
+    expect(r.train!.lanes).toEqual([{ version: '4.181.0', date: '2026-12-10', qaStart: null, qaEnd: null, isNext: true }])
+  })
+
+  it('캘린더가 없으면 Jira 릴리스들로 레인을 만든다(QA 없음)', () => {
+    const notes = [
+      note({ id: 1, version_name: '4.178.0', release_date: '2026-12-01' }),
+      note({ id: 2, version_name: '4.179.0', release_date: '2026-12-08' })
+    ]
+    const r = resolveNextRelease({ today: '2026-11-30', events: [], notes, snapshot: null })!
+    expect(r.train!.lanes.map((l) => [l.version, l.isNext])).toEqual([
+      ['4.178.0', true],
+      ['4.179.0', false]
+    ])
+    expect(r.train!.from).toBe('2026-11-30')
+  })
+})
+
+describe('릴리스 트레인 — 행사', () => {
+  const tech = (id: string, summary: string, start: string, end: string): CalendarEvent => ({
+    ...allDay(id, summary, start, end),
+    calendarId: 'tech'
+  })
+
+  it("'[QA] 블프 본 이벤트' 는 배포 QA 가 아니다. '[QA]' 만 있거나 release·버전이 든 제목은 배포 QA 다", () => {
+    expect(classifyReleaseEvent(allDay('a', '[QA] 블프 본 이벤트', '2026-11-12', '2026-11-14'))).toBeNull()
+    expect(classifyReleaseEvent(allDay('b', '[QA]', '2026-11-12', '2026-11-14'))?.kind).toBe('qa')
+    expect(classifyReleaseEvent(allDay('c', '[QA] 4.178.0', '2026-11-12', '2026-11-14'))?.kind).toBe('qa')
+    expect(classifyReleaseEvent(allDay('d', '[QA] Release Train', '2026-11-12', '2026-11-14'))?.kind).toBe('qa')
+  })
+
+  it('배포 일정이 온 캘린더의 종일 일정만 행사로 본다(개인 캘린더 휴가·시간 일정·배포 트레인 제외)', () => {
+    const events: CalendarEvent[] = [
+      tech('r', 'App Release(v4.178.0)', '2026-12-04', '2026-12-05'),
+      tech('q', '[QA] Release Train', '2026-12-01', '2026-12-03'),
+      tech('bf', '[QA] 블프 본 이벤트', '2026-12-02', '2026-12-04'),
+      { ...allDay('v', '휴가', '2026-12-02', '2026-12-03'), calendarId: 'primary' },
+      { id: 't', summary: 'Tech weekly', start: '2026-12-01T11:30:00+09:00', end: '2026-12-01T12:30:00+09:00', allDay: false, calendarId: 'tech' }
+    ]
+    expect(trainEvents(events)).toEqual([{ id: 'bf', title: '[QA] 블프 본 이벤트', start: '2026-12-02', end: '2026-12-03' }])
+    expect(trainEvents(events.filter((e) => e.id !== 'r'))).toEqual([])
+    const r = resolveNextRelease({ today: '2026-12-02', events, notes: [], snapshot: null })!
+    expect(r.train!.events).toEqual([{ id: 'bf', title: '[QA] 블프 본 이벤트', start: '2026-12-02', end: '2026-12-03' }])
+    // 행사 QA 는 배포 QA 구간에 섞이지 않는다
+    expect(r.train!.lanes[0]).toMatchObject({ qaStart: '2026-12-01', qaEnd: '2026-12-02' })
+    expect(trainToday(r.train, '2026-12-02')).toEqual([
+      { version: '4.178.0', date: '2026-12-04', kind: 'qa_end' },
+      { version: null, date: '2026-12-02', kind: 'event', title: '[QA] 블프 본 이벤트' }
+    ])
   })
 })

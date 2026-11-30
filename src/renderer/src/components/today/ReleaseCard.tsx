@@ -1,6 +1,7 @@
 // 오늘 대시보드의 '다음 배포' 카드 (docs/ASSISTANT.md §11.3, docs/RELEASE_NOTES.md §8.4 '오늘 화면의 다음 배포 판정').
 // 판정은 releaseModel 이 한다. 여기서는 그리기와 이동만 한다.
-import type { JiraRow, NextRelease } from './releaseModel'
+import { shiftDay, type JiraRow, type NextRelease } from './releaseModel'
+import ReleaseTrainTimeline from './ReleaseTrainTimeline'
 import { Card } from '../ui'
 import { IssueRow } from './JiraWorkCard'
 import { CARD_COUNT, CARD_HEAD, MORE_LINK } from './todayTokens'
@@ -20,71 +21,6 @@ export function shortDayLabel(date: string | null): string {
 export function dDayLabel(dDay: number): string {
   if (dDay === 0) return 'D-day'
   return dDay > 0 ? `D-${dDay}` : `D+${-dDay}`
-}
-
-type Phase = NextRelease['phase']
-const PHASE_ORDER: Phase[] = ['dev', 'qa', 'release_day']
-
-/** 단계 선 데이터. 현재 단계는 current, 앞은 done, 뒤는 todo */
-export function phaseSteps(r: Pick<NextRelease, 'phase' | 'qaStart' | 'qaEnd' | 'date'>): {
-  key: Phase
-  label: string
-  sub: string
-  state: 'done' | 'current' | 'todo'
-}[] {
-  const at = PHASE_ORDER.indexOf(r.phase)
-  const state = (i: number): 'done' | 'current' | 'todo' => (i < at ? 'done' : i === at ? 'current' : 'todo')
-  const md = (d: string | null): string => shortDayLabel(d)
-  const qaSub = r.qaStart ? `${md(r.qaStart)}${r.qaEnd && r.qaEnd !== r.qaStart ? `~${md(r.qaEnd)}` : ''}` : '일정 없음'
-  return [
-    { key: 'dev', label: '개발', sub: '', state: state(0) },
-    { key: 'qa', label: 'QA', sub: qaSub, state: state(1) },
-    { key: 'release_day', label: '배포', sub: md(r.date), state: state(2) }
-  ]
-}
-
-function PhaseLine({ release }: { release: NextRelease }): React.ReactNode {
-  const steps = phaseSteps(release)
-  return (
-    <ol aria-label="배포 단계" className="flex items-start px-4 pt-1 pb-3">
-      {steps.map((s, i) => (
-        <li key={s.key} data-phase={s.key} data-state={s.state} className={`flex min-w-0 items-start ${i < steps.length - 1 ? 'flex-1' : ''}`}>
-          <div className="flex min-w-0 flex-col items-center text-center">
-            <span
-              aria-hidden
-              className={`mt-0.5 block h-3 w-3 rounded-full border-2 ${
-                s.state === 'current'
-                  ? 'border-blue-600 bg-blue-600 ring-4 ring-blue-100'
-                  : s.state === 'done'
-                    ? 'border-gray-400 bg-gray-400'
-                    : 'border-gray-300 bg-white'
-              }`}
-            />
-            <span
-              className={`mt-1.5 whitespace-nowrap text-xs ${
-                s.state === 'current' ? 'font-semibold text-blue-700' : s.state === 'done' ? 'text-gray-500' : 'text-gray-600'
-              }`}
-            >
-              {s.label}
-              {s.state === 'current' ? <span className="sr-only"> (오늘)</span> : null}
-            </span>
-            {s.sub ? <span className="mt-0.5 whitespace-nowrap text-[11px] text-gray-400 tabular-nums">{s.sub}</span> : null}
-            {s.state === 'current' ? (
-              <span aria-hidden className="mt-0.5 text-xs font-semibold text-blue-600">
-                오늘
-              </span>
-            ) : null}
-          </div>
-          {i < steps.length - 1 ? (
-            <span
-              aria-hidden
-              className={`mx-1 mt-[0.6rem] h-0.5 min-w-4 flex-1 rounded-full ${i < PHASE_ORDER.indexOf(release.phase) ? 'bg-gray-400' : 'bg-gray-200'}`}
-            />
-          ) : null}
-        </li>
-      ))}
-    </ol>
-  )
 }
 
 const MINE_SEGMENTS: { key: 'done' | 'review' | 'progress' | 'todo'; label: string; color: string }[] = [
@@ -188,7 +124,7 @@ export default function ReleaseCard({
           </span>
         </div>
 
-        <PhaseLine release={release} />
+        {release.train ? <ReleaseTrainTimeline train={release.train} today={shiftDay(release.date, -release.dDay)} /> : null}
 
         {!release.linked ? (
           <p data-testid="release-unlinked" className="mx-4 mb-4 rounded-md bg-gray-50 px-3 py-2 text-xs text-gray-500">

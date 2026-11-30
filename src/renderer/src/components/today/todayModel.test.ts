@@ -173,7 +173,7 @@ describe('buildTodayDashboard — 실데이터 사례(11/19)', () => {
   })
 
   it('헤드라인은 규칙 문구 1줄', () => {
-    expect(d.headline).toBe('오늘 QA 시작, 배포 D-5. 배포 포함 미완 2건이 남았어요.')
+    expect(d.headline).toBe('오늘 4.177.0 QA 시작, 배포 D-5. 배포 포함 미완 2건이 남았어요.')
   })
 })
 
@@ -204,6 +204,18 @@ describe('buildTodayDashboard — 거짓 경보 방어', () => {
     const d = buildTodayDashboard(input({ now: at(9, 0, 24), events: [QA, REL], notes: NOTES }))
     expect(d.signals.map((s) => s.kind)).toEqual(['release_day'])
     expect(d.release?.phase).toBe('release_day')
+  })
+
+  it('배포일에 다음 버전 QA 가 시작되면 헤드라인에 두 버전을 함께 말한다', () => {
+    const events = [
+      allDay('r1', ' App Release(v4.177.0)', '2026-11-24', '2026-11-25'),
+      allDay('q2', '[QA] Release Train', '2026-11-24', '2026-11-27'),
+      allDay('r2', 'App Release(v4.178.0)', '2026-11-27', '2026-11-28')
+    ]
+    const d = buildTodayDashboard(input({ now: at(9, 0, 24), events, snapshot: null }))
+    expect(d.headline.startsWith('오늘 4.177.0 배포, 4.178.0 QA 시작.')).toBe(true)
+    // 배포일에 시작한 QA 는 다음 버전의 것이라 오늘 배포의 QA 시작 신호가 아니다
+    expect(d.signals.map((s) => s.kind)).not.toContain('qa_start')
   })
 })
 

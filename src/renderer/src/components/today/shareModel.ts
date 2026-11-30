@@ -66,7 +66,7 @@ export interface WorkShareInput {
   /** listActive 결과라 오늘 완료분이 섞여 있다 — is_completed 인 것은 예정에서 뺀다 */
   activeTodos: Todo[]
   completedTodos: Todo[]
-  /** todayStore.events (오늘 0시~+21일) */
+  /** todayStore.events (오늘 7일 전 0시~오늘 +21일) */
   events: CalendarEvent[]
   pastEvents: CalendarEvent[]
   notes: MeetingNoteItem[]

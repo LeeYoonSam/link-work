@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ReleaseCard, { dDayLabel, phaseSteps, shortDayLabel } from './ReleaseCard'
+import ReleaseCard, { dDayLabel, shortDayLabel } from './ReleaseCard'
+import { laneText, packEvents, qaSpan, trainDays } from './ReleaseTrainTimeline'
 import type { JiraRow, NextRelease } from './releaseModel'
 import { collect, click, findButton } from './testTree'
 
@@ -34,21 +35,31 @@ const release = (over: Partial<NextRelease> = {}): NextRelease => ({
     row({ key: 'ICA-790', status: '코드 리뷰', review: true, summary: '리뷰 대기' })
   ],
   moreCount: 2,
+  train: {
+    from: '2026-11-19',
+    to: '2026-12-02',
+    lanes: [
+      { version: '4.177.0', date: '2026-11-24', qaStart: '2026-11-19', qaEnd: '2026-11-23', isNext: true },
+      { version: '4.178.0', date: '2026-12-01', qaStart: '2026-11-24', qaEnd: '2026-11-30', isNext: false }
+    ]
+  },
   ...over
 })
 
 const noop = (): void => {}
 
 describe('ReleaseCard', () => {
-  it('버전·D-day·날짜, 단계 선(오늘 위치), 내 작업 막대, 행, 외 n건 을 그린다', () => {
+  it('버전·D-day·날짜, 트레인 레인, 내 작업 막대, 행, 외 n건 을 그린다', () => {
     const html = renderToStaticMarkup(<ReleaseCard release={release()} onOpenIssue={noop} onOpenRelease={noop} />)
     expect(html).toContain('4.177.0')
     expect(html).toContain('D-5')
     expect(html).toContain('11/24(화)')
-    expect(html).toContain('data-phase="qa" data-state="current"')
-    expect(html).toContain('data-phase="dev" data-state="done"')
-    expect(html).toContain('data-phase="release_day" data-state="todo"')
-    expect(html).toContain('11/19(목)~11/23(월)')
+    expect(html).toContain('data-lane="4.177.0" data-next="true"')
+    expect(html).toContain('data-lane="4.178.0" data-next="false"')
+    // 오늘(11/19 = 배포 11/24 의 D-5) 칸은 첫 칸이다
+    expect(html).toContain('data-today-col="1"')
+    expect(html).toContain('다음 배포 4.177.0: QA 11/19~11/23, 배포 11/24(화)')
+    expect(html).toContain('오늘</span>')
     expect(html).toContain('내 작업 5건: 완료 3 · 리뷰 1 · 진행 1')
     expect(html).toContain('ICA-812')
     expect(html).toContain('ICA-790')
@@ -69,7 +80,7 @@ describe('ReleaseCard', () => {
     )
     expect(html).toContain('Jira 릴리스와 연결 안 됨')
     expect(html).toContain('버전 미정')
-    expect(html).toContain('data-phase="qa"')
+    expect(html).toContain('data-testid="release-train"')
     expect(html).not.toContain('내 작업')
   })
 
@@ -133,17 +144,48 @@ describe('ReleaseCard', () => {
     expect(collect(tree).filter((e) => e.type === 'button')).toHaveLength(3)
   })
 
-  it('헬퍼: D-day·날짜·단계', () => {
+  it('같은 날 배포와 다음 버전 QA 시작이 겹치면 오늘 줄에 두 버전을 함께 보인다', () => {
+    const html = renderToStaticMarkup(
+      <ReleaseCard release={release({ dDay: 0, phase: 'release_day' })} onOpenIssue={noop} onOpenRelease={noop} />
+    )
+    const today = html.slice(html.indexOf('data-testid="train-today"'))
+    expect(today.indexOf('4.177.0')).toBeLessThan(today.indexOf('4.178.0'))
+    expect(today).toContain('배포')
+    expect(today).toContain('QA 시작')
+  })
+
+  it('행사는 버전 레인 아래 일정 줄에 그리고, 오늘 걸친 행사는 오늘 줄에 제목으로 보인다', () => {
+    const base = release()
+    const html = renderToStaticMarkup(
+      <ReleaseCard
+        release={release({ train: { ...base.train!, events: [{ id: 'bf', title: '블프 본 이벤트', start: '2026-11-19', end: '2026-11-20' }] } })}
+        onOpenIssue={noop}
+        onOpenRelease={noop}
+      />
+    )
+    expect(html).toContain('data-bar="event"')
+    expect(html).toContain('일정 블프 본 이벤트 11/19~11/20')
+    const today = html.slice(html.indexOf('data-testid="train-today"'), html.indexOf('aria-label="릴리스 트레인"'))
+    expect(today).toContain('블프 본 이벤트')
+  })
+
+  it('헬퍼: D-day·날짜·트레인 칸', () => {
     expect(dDayLabel(0)).toBe('D-day')
     expect(dDayLabel(5)).toBe('D-5')
     expect(dDayLabel(-1)).toBe('D+1')
     expect(shortDayLabel('2026-12-01')).toBe('12/1(화)')
     expect(shortDayLabel(null)).toBe('')
-    expect(phaseSteps({ phase: 'release_day', qaStart: null, qaEnd: null, date: '2026-11-24' }).map((s) => s.state)).toEqual([
-      'done',
-      'done',
-      'current'
+    const range = { from: '2026-11-28', to: '2026-12-02' }
+    expect(trainDays(range)).toEqual(['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02'])
+    // 범위 밖은 잘라 그린다
+    expect(qaSpan({ version: null, date: '2026-12-03', qaStart: '2026-11-25', qaEnd: '2026-11-29', isNext: true }, range)).toEqual({ start: 1, end: 2 })
+    expect(qaSpan({ version: null, date: '2026-12-03', qaStart: '2026-11-20', qaEnd: '2026-11-21', isNext: true }, range)).toBeNull()
+    const ev = (id: string, start: string, end: string) => ({ id, title: id, start, end })
+    // 겹치지 않으면 한 줄, 겹치면 다음 줄, 줄 상한(2)을 넘으면 뺀다
+    expect(packEvents([ev('a', '2026-12-01', '2026-12-02'), ev('b', '2026-12-02', '2026-12-03'), ev('c', '2026-12-03', '2026-12-04'), ev('d', '2026-12-02', '2026-12-02')]).map((r) => r.map((e) => e.id))).toEqual([
+      ['a', 'c'],
+      ['b']
     ])
-    expect(phaseSteps({ phase: 'dev', qaStart: null, qaEnd: null, date: '2026-11-24' })[1].sub).toBe('일정 없음')
+    expect(laneText({ version: null, date: '2026-12-03', qaStart: null, qaEnd: null, isNext: false })).toBe('버전 미정: QA 일정 없음, 배포 12/3(목)')
   })
 })

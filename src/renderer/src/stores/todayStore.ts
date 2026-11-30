@@ -9,10 +9,12 @@ import { useInboxStore } from './inboxStore'
 
 // 오늘 대시보드의 데이터 스토어. 화면 조립은 components/today/todayModel.ts 가 한다.
 // 여기서는 기존 스토어(비서·할 일·Jira 보드·릴리스·나에게 온 요청)를 한꺼번에 불러오고, 오늘 대시보드만 쓰는
-// 캘린더 범위(오늘 0시 ~ +21일)를 들고 있다. 업무 공유 카드용으로 지난 근무일 일정(pastEvents)과 회의록 목록도 따로 받는다. 한 줄 브리핑·신호 문구는 규칙(todayModel)이 만든다. 캘린더 스토어는 주 단위라 다음 주 배포를 못 본다.
+// 캘린더 범위(오늘 7일 전 0시 ~ 오늘 +21일)를 들고 있다. 업무 공유 카드용으로 지난 근무일 일정(pastEvents)과 회의록 목록도 따로 받는다. 한 줄 브리핑·신호 문구는 규칙(todayModel)이 만든다. 캘린더 스토어는 주 단위라 다음 주 배포를 못 본다.
 
 /** 캘린더를 받는 기간(일). 다음 주 배포·QA 일정까지 본다 */
 export const CALENDAR_RANGE_DAYS = 21
+/** 오늘보다 앞서 받는 일수. 이미 끝난 QA 를 다음 배포에 묶으려고 본다(QA 가 배포 며칠 전에 끝난다) */
+export const CALENDAR_LOOKBACK_DAYS = 7
 
 export interface TodayStore {
   events: CalendarEvent[]
@@ -48,9 +50,9 @@ function errorText(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback
 }
 
-/** 오늘 로컬 0시와 그로부터 CALENDAR_RANGE_DAYS 일 뒤 */
+/** 오늘 로컬 0시 CALENDAR_LOOKBACK_DAYS 일 전부터 오늘 0시 CALENDAR_RANGE_DAYS 일 뒤까지 */
 export function calendarRange(now: Date): { from: string; to: string } {
-  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - CALENDAR_LOOKBACK_DAYS)
   const to = new Date(now.getFullYear(), now.getMonth(), now.getDate() + CALENDAR_RANGE_DAYS)
   return { from: from.toISOString(), to: to.toISOString() }
 }

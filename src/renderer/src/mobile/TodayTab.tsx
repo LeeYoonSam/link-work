@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SignalSeverity } from '../types'
 import type { JiraRow, NextRelease, ScheduleRow, TodayDashboard, TodaySignal } from '../components/today/todayModel'
 import { visibleRefs } from '../components/today/todayModel'
+import { shiftDay, trainToday, type TrainTodayKind } from '../components/today/releaseModel'
 import { SEVERITY_STYLE } from '../components/today/todayTokens'
 import { statusVisual } from '../components/project/boardModel'
 import { todoPriority } from '../components/ui/tokens'
@@ -173,6 +174,54 @@ const PHASES: { key: NextRelease['phase']; label: string }[] = [
   { key: 'release_day', label: '배포' }
 ]
 
+const TRAIN_TODAY_TEXT: Record<TrainTodayKind, string> = {
+  release: '배포',
+  qa_start: 'QA 시작',
+  qa_end: 'QA 마지막 날',
+  qa: 'QA 중',
+  event: ''
+}
+
+/**
+ * 릴리스 트레인 글 요약. 오늘 레인들에서 일어나는 일(버전과 함께)과 다음 배포 뒤 버전의 QA·배포일.
+ * 배포일에 다음 버전 QA 가 시작되는 겹침을 데스크톱 타임라인과 같은 뜻으로 보인다
+ */
+function TrainSummary({ release }: { release: NextRelease }): React.ReactNode {
+  const train = release.train
+  if (!train) return null
+  const today = shiftDay(release.date, -release.dDay)
+  const items = trainToday(train, today)
+  const later = train.lanes.filter((l) => !l.isNext)
+  // 끝난 행사는 글 요약에서 뺀다
+  const events = (train.events ?? []).filter((e) => e.end >= today)
+  if (items.length === 0 && later.length === 0 && events.length === 0) return null
+  return (
+    <div data-testid="release-train" className="mt-2 space-y-1">
+      {items.length > 0 ? (
+        <p data-testid="train-today" className="m-sub">
+          <strong>오늘</strong>{' '}
+          {items
+            .map((t) => (t.kind === 'event' ? (t.title ?? '') : `${t.version ?? '버전 미정'} ${TRAIN_TODAY_TEXT[t.kind]}`))
+            .join(' · ')}
+        </p>
+      ) : null}
+      {later.map((l) => (
+        <p key={l.date} className="m-meta">
+          이어서 <span className="m-mono">{l.version ?? '버전 미정'}</span>
+          {l.qaStart ? ` · QA ${monthDay(l.qaStart)}${l.qaEnd && l.qaEnd !== l.qaStart ? `~${monthDay(l.qaEnd)}` : ''}` : ''} · 배포{' '}
+          {shortDayLabel(l.date)}
+        </p>
+      ))}
+      {events.map((e) => (
+        <p key={e.id} className="m-meta">
+          일정 {e.title} · {monthDay(e.start)}
+          {e.end !== e.start ? `~${monthDay(e.end)}` : ''}
+        </p>
+      ))}
+    </div>
+  )
+}
+
 const MINE_SEGMENTS: { key: 'done' | 'review' | 'progress' | 'todo'; label: string; cls: string }[] = [
   { key: 'done', label: '완료', cls: 'm-seg-done' },
   { key: 'review', label: '리뷰', cls: 'm-seg-review' },
@@ -262,6 +311,7 @@ function ReleaseSection({ dashboard }: { dashboard: TodayDashboard }): React.Rea
         })}
       </ol>
       <p className="m-meta">QA {qaFull}</p>
+      <TrainSummary release={r} />
       {!r.linked ? (
         <p data-testid="release-unlinked" className="m-sub mt-3">
           Jira 릴리스와 연결 안 됨 — 캘린더 일정만 보여요.
