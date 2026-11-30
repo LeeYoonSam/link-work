@@ -131,7 +131,7 @@ export interface NextRelease {
   rows: JiraRow[]
   moreCount: number
   /**
-   * 릴리스 트레인 타임라인. 다음 배포와 그 뒤 배포(최대 TRAIN_LANE_LIMIT)를 버전별 레인으로 둔다.
+   * 릴리스 트레인 타임라인. 오늘 기준 이전 배포 1개와 다음 배포 1개를 버전별 레인으로 둔다.
    * 배포일에 다음 버전 QA 가 시작되는 겹침을 한눈에 보이려는 데이터다. 계약 뒤에 추가해 선택이다
    */
   train?: ReleaseTrain
@@ -165,6 +165,11 @@ export interface ReleaseTrain {
   lanes: TrainLane[]
   /** 범위에 걸친 행사. 시작일 순, 상한 TRAIN_EVENT_LIMIT. 옛 스냅샷에는 없다 */
   events?: TrainEvent[]
+  /**
+   * 오늘 일어나는 일. 레인에 없는 뒤 버전(배포일에 시작한 다음 버전 QA 등)까지 센다.
+   * 레인은 둘로 줄여도 겹침은 '오늘' 줄 글로 알리려는 값이다. 옛 스냅샷에는 없다
+   */
+  today?: TrainTodayItem[]
 }
 
 export interface ReleaseModelInput {
@@ -178,14 +183,12 @@ export interface ReleaseModelInput {
 export const RELEASE_ROW_LIMIT = 3
 /** QA 일정이 배포일보다 이만큼 앞에서 끝나도 그 배포의 QA 로 본다 */
 const QA_GAP_DAYS = 4
-/** 타임라인 레인 수 상한(다음 배포 포함) */
-export const TRAIN_LANE_LIMIT = 3
 /** 타임라인 행사 상한 */
 export const TRAIN_EVENT_LIMIT = 6
-/** 타임라인 최소 일수. 주말을 끼운 두 번의 배포가 들어가는 길이다 */
-const TRAIN_MIN_DAYS = 14
-/** 타임라인은 오늘보다 이만큼 앞에서까지 시작한다(끝난 QA 를 맥락으로 보인다) */
-const TRAIN_LOOKBACK_DAYS = 6
+/** 타임라인 최소 일수 */
+const TRAIN_MIN_DAYS = 7
+/** 타임라인은 오늘보다 이만큼 앞에서까지 시작한다(이전 배포를 맥락으로 보인다) */
+const TRAIN_LOOKBACK_DAYS = 7
 
 const emptyMine = (): ReleaseMine => ({ total: 0, done: 0, review: 0, progress: 0, todo: 0 })
 
@@ -217,6 +220,23 @@ function matchNote(
     if (byVersion) return byVersion
   }
   return candidates.find((n) => n.release_date!.slice(0, 10) === cal.start) ?? null
+}
+
+/** 오늘 전 날짜의 정식 버전 릴리스(보관 제외). 날짜 오름차순 */
+function pastNotes(notes: ReleaseNoteSummary[], today: string): ReleaseNoteSummary[] {
+  return notes
+    .filter((n) => !!n.release_date && n.release_date.slice(0, 10) < today && !(n.archived ?? 0) && normalizeVersion(n.version_name) !== null)
+    .sort((a, b) => a.release_date!.slice(0, 10).localeCompare(b.release_date!.slice(0, 10)))
+}
+
+/** 지난 캘린더 배포에 맞는 Jira 릴리스. 버전 일치가 먼저, 같은 날짜가 다음이다 */
+function matchPastNote(cal: ReleaseCalendarEvent, notes: ReleaseNoteSummary[]): ReleaseNoteSummary | null {
+  const live = notes.filter((n) => !(n.archived ?? 0) && normalizeVersion(n.version_name) !== null)
+  if (cal.version) {
+    const byVersion = live.find((n) => normalizeVersion(n.version_name) === cal.version)
+    if (byVersion) return byVersion
+  }
+  return live.find((n) => n.release_date?.slice(0, 10) === cal.start) ?? null
 }
 
 /** 스냅샷에서 그 릴리스에 묶인 이슈(fixVersion id 또는 정규화한 이름 일치). 에픽은 뺀다 */
@@ -327,17 +347,22 @@ export function trainEvents(events: CalendarEvent[]): TrainEvent[] {
   return out.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end) || a.title.localeCompare(b.title))
 }
 
-/** 레인들로 타임라인 범위를 정하고, 범위 밖에서 시작하는 뒤 레인은 뺀다. 첫 레인이 다음 배포다 */
-function buildTrain(lanes: TrainLane[], events: TrainEvent[], today: string): ReleaseTrain {
-  const next = lanes[0]
-  const earliest = next.qaStart && next.qaStart < today ? next.qaStart : today
+/**
+ * 타임라인을 만든다. 레인은 이전 배포(있으면)와 다음 배포 둘뿐이다 — 여러 버전을 한꺼번에 그리면 구분이 어렵다.
+ * 범위는 이전 배포일·다음 배포 QA 시작·오늘 중 이른 날(최대 7일 전)부터 다음 배포 다음 날까지, 최소 TRAIN_MIN_DAYS 일이다.
+ * upcoming 은 오늘 이후 배포(첫 번째가 다음 배포)이고, '오늘' 줄은 이것 전부로 센다
+ */
+function buildTrain(upcoming: TrainLane[], prev: TrainLane | null, events: TrainEvent[], today: string): ReleaseTrain {
+  const next = upcoming[0]
+  const firsts = [today, prev?.date ?? today, next.qaStart ?? today].sort()
   const floor = shiftDay(today, -TRAIN_LOOKBACK_DAYS)
-  const from = earliest < floor ? floor : earliest
+  const from = firsts[0] < floor ? floor : firsts[0]
+  const end = shiftDay(next.date > today ? next.date : today, 1)
   const minTo = shiftDay(from, TRAIN_MIN_DAYS - 1)
-  const to = next.date > minTo ? next.date : minTo
-  const kept = lanes.filter((l, i) => i === 0 || (l.qaStart ?? l.date) <= to).slice(0, TRAIN_LANE_LIMIT)
+  const to = end > minTo ? end : minTo
+  const lanes = prev && prev.date >= from ? [prev, next] : [next]
   const shown = events.filter((e) => e.end >= from && e.start <= to).slice(0, TRAIN_EVENT_LIMIT)
-  return { from, to, lanes: kept, events: shown }
+  return { from, to, lanes, events: shown, today: computeToday(prev ? [prev, ...upcoming] : upcoming, events, today) }
 }
 
 export type TrainTodayKind = 'release' | 'qa_start' | 'qa_end' | 'qa' | 'event'
@@ -352,19 +377,24 @@ export interface TrainTodayItem {
   title?: string
 }
 
-/** 오늘 각 레인·행사에서 일어나는 일. 배포 → QA 시작 → QA 마지막 날 → QA 중 → 행사 순 */
+/** 오늘 일어나는 일. 모델이 센 train.today 가 있으면 그것(레인 밖 버전 포함), 없으면 레인·행사로 센다 */
 export function trainToday(train: ReleaseTrain | undefined, today: string): TrainTodayItem[] {
   if (!train) return []
+  return train.today ?? computeToday(train.lanes, train.events ?? [], today)
+}
+
+/** 배포 → QA 시작 → QA 마지막 날 → QA 중 → 행사 순 */
+function computeToday(lanes: TrainLane[], events: TrainEvent[], today: string): TrainTodayItem[] {
   const order: Record<TrainTodayKind, number> = { release: 0, qa_start: 1, qa_end: 2, qa: 3, event: 4 }
   const out: TrainTodayItem[] = []
-  for (const l of train.lanes) {
+  for (const l of lanes) {
     if (l.date === today) out.push({ version: l.version, date: l.date, kind: 'release' })
     if (l.qaStart && l.qaEnd && l.qaStart <= today && today <= l.qaEnd) {
       const kind: TrainTodayKind = l.qaStart === today ? 'qa_start' : l.qaEnd === today ? 'qa_end' : 'qa'
       out.push({ version: l.version, date: l.date, kind })
     }
   }
-  for (const e of train.events ?? []) {
+  for (const e of events) {
     if (e.start <= today && today <= e.end) out.push({ version: null, date: e.start, kind: 'event', title: e.title })
   }
   return out.sort((a, b) => order[a.kind] - order[b.kind])
@@ -393,6 +423,7 @@ export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null
   let base: Pick<NextRelease, 'version' | 'date' | 'linked' | 'qaStart' | 'qaEnd'>
   let note: ReleaseNoteSummary | null
   let lanes: TrainLane[]
+  let prev: TrainLane | null = null
   if (cal) {
     note = matchNote(cal, notes, candidates)
     const qa = qaByRelease.get(cal.start)
@@ -414,6 +445,18 @@ export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null
         isNext: i === 0
       }
     })
+    const p = allReleases.filter((e) => e.start < today).pop()
+    if (p) {
+      const pq = qaByRelease.get(p.start)
+      const pn = matchPastNote(p, notes)
+      prev = {
+        version: pn ? normalizeVersion(pn.version_name) : p.version,
+        date: p.start,
+        qaStart: pq?.start ?? null,
+        qaEnd: pq?.end ?? null,
+        isNext: false
+      }
+    }
   } else {
     note = candidates[0] ?? null
     if (!note) return null
@@ -431,6 +474,8 @@ export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null
       qaEnd: null,
       isNext: i === 0
     }))
+    const p = pastNotes(notes, today).pop()
+    if (p) prev = { version: normalizeVersion(p.version_name), date: p.release_date!.slice(0, 10), qaStart: null, qaEnd: null, isNext: false }
   }
 
   const dDay = dayDiff(today, base.date)
@@ -448,7 +493,7 @@ export function resolveNextRelease(input: ReleaseModelInput): NextRelease | null
     mine: emptyMine(),
     rows: [],
     moreCount: 0,
-    train: buildTrain(lanes, trainEvents(events), today)
+    train: buildTrain(lanes, prev, trainEvents(events), today)
   }
 
   // 포함 이슈는 Jira 릴리스와 연결됐을 때만 센다. 내 계정을 모르면 "내 작업"이 없다

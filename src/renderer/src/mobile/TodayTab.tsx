@@ -207,8 +207,8 @@ function TrainSummary({ release }: { release: NextRelease }): React.ReactNode {
       ) : null}
       {later.map((l) => (
         <p key={l.date} className="m-meta">
-          이어서 <span className="m-mono">{l.version ?? '버전 미정'}</span>
-          {l.qaStart ? ` · QA ${monthDay(l.qaStart)}${l.qaEnd && l.qaEnd !== l.qaStart ? `~${monthDay(l.qaEnd)}` : ''}` : ''} · 배포{' '}
+          {l.date < today ? '지난 배포' : '이어서'} <span className="m-mono">{l.version ?? '버전 미정'}</span>
+          {l.qaStart && l.date >= today ? ` · QA ${monthDay(l.qaStart)}${l.qaEnd && l.qaEnd !== l.qaStart ? `~${monthDay(l.qaEnd)}` : ''}` : ''} · 배포{' '}
           {shortDayLabel(l.date)}
         </p>
       ))}

@@ -233,16 +233,15 @@ const TRAIN_EVENTS: CalendarEvent[] = [
 ]
 
 describe('resolveNextRelease — 릴리스 트레인', () => {
-  it('11/30: 지난 QA(11/25~26)를 4.178.0 에 묶고, 뒤 버전을 레인으로 둔다', () => {
+  it('11/30: 지난 QA(11/25~26)를 4.178.0 에 묶고, 레인은 이전 배포와 다음 배포 둘뿐이다', () => {
     const r = resolveNextRelease({ today: '2026-11-30', events: TRAIN_EVENTS, notes: [], snapshot: null })!
     expect(r).toMatchObject({ version: '4.178.0', qaStart: '2026-11-25', qaEnd: '2026-11-26', phase: 'release_day' })
-    expect(r.train).toEqual({
-      from: '2026-11-25',
-      to: '2026-12-08',
+    expect(r.train).toMatchObject({
+      from: '2026-11-24',
+      to: '2026-12-01',
       lanes: [
-        { version: '4.178.0', date: '2026-11-30', qaStart: '2026-11-25', qaEnd: '2026-11-26', isNext: true },
-        { version: '4.179.0', date: '2026-12-03', qaStart: '2026-12-01', qaEnd: '2026-12-02', isNext: false },
-        { version: '4.180.0', date: '2026-12-08', qaStart: '2026-12-03', qaEnd: '2026-12-07', isNext: false }
+        { version: '4.177.0', date: '2026-11-24', qaStart: '2026-11-19', qaEnd: '2026-11-23', isNext: false },
+        { version: '4.178.0', date: '2026-11-30', qaStart: '2026-11-25', qaEnd: '2026-11-26', isNext: true }
       ],
       events: []
     })
@@ -252,7 +251,8 @@ describe('resolveNextRelease — 릴리스 트레인', () => {
   it('12/3: 배포일에 시작한 QA(12/3~12/7)는 4.179.0 이 아니라 4.180.0 의 것이다', () => {
     const r = resolveNextRelease({ today: '2026-12-03', events: TRAIN_EVENTS, notes: [], snapshot: null })!
     expect(r).toMatchObject({ version: '4.179.0', qaStart: '2026-12-01', qaEnd: '2026-12-02', phase: 'release_day' })
-    expect(r.train!.lanes[1]).toMatchObject({ version: '4.180.0', qaStart: '2026-12-03', qaEnd: '2026-12-07' })
+    expect(r.train!.lanes.map((l) => l.version)).toEqual(['4.178.0', '4.179.0'])
+    // 4.180.0 은 레인에 없어도 오늘 QA 시작은 '오늘' 줄로 알린다
     expect(trainToday(r.train, '2026-12-03')).toEqual([
       { version: '4.179.0', date: '2026-12-03', kind: 'release' },
       { version: '4.180.0', date: '2026-12-08', kind: 'qa_start' }
@@ -273,11 +273,19 @@ describe('resolveNextRelease — 릴리스 트레인', () => {
       note({ id: 2, version_name: '4.179.0', release_date: '2026-12-08' })
     ]
     const r = resolveNextRelease({ today: '2026-11-30', events: [], notes, snapshot: null })!
-    expect(r.train!.lanes.map((l) => [l.version, l.isNext])).toEqual([
-      ['4.178.0', true],
-      ['4.179.0', false]
-    ])
+    expect(r.train!.lanes.map((l) => [l.version, l.isNext])).toEqual([['4.178.0', true]])
     expect(r.train!.from).toBe('2026-11-30')
+    // 지난 Jira 릴리스가 있으면 이전 배포 레인이 된다
+    const withPast = resolveNextRelease({
+      today: '2026-11-30',
+      events: [],
+      notes: [...notes, note({ id: 3, version_name: '4.177.0', release_date: '2026-11-24' })],
+      snapshot: null
+    })!
+    expect(withPast.train!.lanes.map((l) => [l.version, l.isNext])).toEqual([
+      ['4.177.0', false],
+      ['4.178.0', true]
+    ])
   })
 })
 

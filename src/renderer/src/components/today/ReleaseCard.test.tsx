@@ -169,6 +169,29 @@ describe('ReleaseCard', () => {
     expect(today).toContain('블프 본 이벤트')
   })
 
+  it('이전 배포 레인은 지난 배포로 적고 배포 표식을 회색으로 낮춘다', () => {
+    const html = renderToStaticMarkup(
+      <ReleaseCard
+        release={release({
+          train: {
+            from: '2026-11-17',
+            to: '2026-11-25',
+            lanes: [
+              { version: '4.176.0', date: '2026-11-17', qaStart: null, qaEnd: null, isNext: false },
+              { version: '4.177.0', date: '2026-11-24', qaStart: '2026-11-19', qaEnd: '2026-11-23', isNext: true }
+            ]
+          }
+        })}
+        onOpenIssue={noop}
+        onOpenRelease={noop}
+      />
+    )
+    expect(html).toContain('지난 배포 4.176.0: QA 일정 없음, 배포 11/17(화)')
+    const prev = html.slice(html.indexOf('data-lane="4.176.0"'), html.indexOf('data-lane="4.177.0"'))
+    expect(prev).toContain('지난 배포')
+    expect(prev).toContain('bg-gray-200 text-gray-500')
+  })
+
   it('헬퍼: D-day·날짜·트레인 칸', () => {
     expect(dDayLabel(0)).toBe('D-day')
     expect(dDayLabel(5)).toBe('D-5')

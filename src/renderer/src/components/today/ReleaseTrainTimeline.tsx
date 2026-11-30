@@ -106,7 +106,7 @@ function TodayLine({ train, today }: { train: ReleaseTrain; today: string }): Re
 export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseTrain; today: string }): React.ReactNode {
   const days = trainDays(train)
   const todayCol = days.indexOf(today) + 1
-  const cols = `4.75rem repeat(${days.length}, minmax(0, 1fr))`
+  const cols = `5.25rem repeat(${days.length}, minmax(0, 1fr))`
   const laneRow = (i: number): number => i + 2
   const eventRows = packEvents(train.events ?? [])
   const rowCount = train.lanes.length + eventRows.length
@@ -116,7 +116,7 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
       <ul className="sr-only" aria-label="릴리스 트레인">
         {train.lanes.map((l) => (
           <li key={l.date}>
-            {l.isNext ? '다음 배포 ' : ''}
+            {l.isNext ? '다음 배포 ' : l.date < today ? '지난 배포 ' : ''}
             {laneText(l)}
           </li>
         ))}
@@ -159,18 +159,23 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
             const span = qaSpan(lane, train)
             const relCol = days.indexOf(lane.date) + 1
             const qaPast = lane.qaEnd !== null && lane.qaEnd < today
+            // 이전 배포 레인(이미 지난 배포)은 회색으로 낮춘다
+            const past = !lane.isNext && lane.date < today
             return [
               <span
                 key={`${lane.date}-label`}
                 data-lane={lane.version ?? lane.date}
                 data-next={lane.isNext ? 'true' : 'false'}
                 title={laneText(lane)}
-                className={`relative z-10 truncate pr-2 font-mono text-xs ${
-                  lane.isNext ? 'font-semibold text-gray-900' : 'text-gray-500'
-                }`}
+                className="relative z-10 min-w-0 pr-2 leading-tight"
                 style={{ gridColumn: 1, gridRow: laneRow(i) }}
               >
-                {versionText(lane.version)}
+                <span className={`block truncate font-mono text-xs ${lane.isNext ? 'font-semibold text-gray-900' : 'text-gray-400'}`}>
+                  {versionText(lane.version)}
+                </span>
+                <span className={`block text-[10px] ${lane.isNext ? 'text-blue-700' : 'text-gray-400'}`}>
+                  {lane.isNext ? '다음 배포' : past ? '지난 배포' : '그다음 배포'}
+                </span>
               </span>,
               span ? (
                 <span
@@ -189,7 +194,7 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
                   key={`${lane.date}-rel`}
                   data-bar="release"
                   className={`relative z-10 mx-0.5 h-5 truncate rounded text-center text-[11px] leading-5 font-semibold ${
-                    lane.isNext ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-700'
+                    lane.isNext ? 'bg-blue-600 text-white' : past ? 'bg-gray-200 text-gray-500' : 'bg-blue-100 text-blue-700'
                   }`}
                   style={{ gridColumn: relCol + 1, gridRow: laneRow(i) }}
                 >
