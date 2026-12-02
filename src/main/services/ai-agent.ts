@@ -289,6 +289,8 @@ const TOOL_LABELS: Record<string, string> = {
   fetch_url: '웹 페이지 읽기',
   ExitPlanMode: '계획 제출',
   read_bitbucket: 'Bitbucket 파일 읽기',
+  get_jira_issue: 'Jira 티켓 읽기',
+  search_jira_issues: 'Jira 티켓 검색',
   Read: '첨부 이미지 확인',
   ToolSearch: '도구 검색',
   create_todo: 'TODO 생성',
@@ -427,7 +429,7 @@ ${
     ? '- Notion: 연동된 Notion 워크스페이스의 문서 (get_notion_page에 Notion 링크나 페이지 ID를 넘겨 내용 읽기). 제목으로 찾아야 하면 mcp__claude_ai_Notion__notion-search 도구가 있을 때 그것으로 검색하세요'
     : `- Notion: mcp__claude_ai_Notion__notion-search / mcp__claude_ai_Notion__notion-fetch 도구가 있으면 그것으로 Notion 문서를 검색하고 읽을 수 있습니다 (도구가 안 보이면 ToolSearch로 "notion"을 검색해 로드하세요). 이 도구들이 없는 경우에만, claude.ai에서 Notion 커넥터를 연결하거나 설정 > 연동(linkwork://view/settings)의 Notion 카드에서 토큰을 등록하도록 안내하세요.`
 }
-- Jira: mcp__claude_ai_Atlassian_Rovo__getJiraIssue / searchJiraIssuesUsingJql 도구가 있으면 지라 티켓을 조회할 수 있습니다 (도구가 안 보이면 ToolSearch로 "jira"를 검색해 로드하세요). 도구가 없으면 claude.ai에서 Atlassian 커넥터를 연결하도록 안내하세요.
+- Jira: get_jira_issue(티켓 1건의 본문·댓글)와 search_jira_issues(JQL 검색)로 지라 티켓을 조회합니다. 프로젝트 화면과 같은 Jira 연동 토큰을 씁니다. 도구가 'Jira가 연동되어 있지 않습니다' 오류를 주면, 설정 > 연동(linkwork://view/settings)의 Jira 카드에서 API 토큰을 등록하도록 안내하세요. Confluence 문서는 mcp__claude_ai_Atlassian_Rovo__search / fetch 도구가 있을 때만 읽을 수 있습니다.
 - Slack: mcp__claude_ai_Slack__slack_read_thread / slack_read_channel 도구가 있으면 Slack 스레드와 채널 메시지를 읽을 수 있습니다 (도구가 안 보이면 ToolSearch로 "slack"을 검색해 로드하세요). 도구가 없으면 claude.ai에서 Slack 커넥터를 연결하도록 안내하세요. 읽기만 할 수 있고, 메시지 전송·검색 등 다른 Slack 도구는 쓸 수 없습니다.
 ${
   bitbucketConnected
@@ -462,7 +464,7 @@ ${WRITING_STYLE_RULES}
       ? 'get_notion_page를 사용하세요. 제목 검색은 mcp__claude_ai_Notion__notion-search가 있을 때만 씁니다 (fetch_url 금지 — 로그인 페이지만 보입니다)'
       : 'mcp__claude_ai_Notion__notion-fetch / notion-search를 사용하세요 (fetch_url 금지 — 로그인 페이지만 보입니다)'
   }.
-3. Jira 티켓 키(예: ABC-123)나 atlassian.net 링크에 관한 질문은 getJiraIssue(단건)/searchJiraIssuesUsingJql(검색)을 사용하세요. 하위 작업(서브태스크)은 JQL \`parent = <티켓키>\`로 조회하세요. fetch_url로 atlassian.net을 읽지 마세요 (로그인 페이지만 보입니다).
+3. Jira 티켓 키(예: ABC-123)나 atlassian.net 링크에 관한 질문은 get_jira_issue(단건)/search_jira_issues(JQL 검색)를 사용하세요. 하위 작업(서브태스크)은 JQL \`parent = <티켓키>\`로 조회하세요. 다른 Atlassian 커넥터 도구를 Jira 조회에 쓰지 마세요. fetch_url로 atlassian.net을 읽지 마세요 (로그인 페이지만 보입니다). 읽지 못한 티켓 내용을 추측해서 지어내지 마세요.
 4. Bitbucket 링크(bitbucket.org)는 read_bitbucket을 사용하세요 (fetch_url 금지 — 로그인 없이 읽으면 404만 보입니다). ${
     bitbucketConnected
       ? 'read_bitbucket이 실패하면 오류 내용을 그대로 전하세요.'

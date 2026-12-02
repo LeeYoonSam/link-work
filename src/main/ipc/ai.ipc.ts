@@ -24,6 +24,7 @@ import {
   type SavedAttachment
 } from '../services/ai-attachments'
 import { discardChatIfEmpty, purgeEmptyChats } from '../services/ai-chat-cleanup'
+import { summarizeAiMessage } from '../services/ai-message-summary'
 import { getAiChatModel, isAiChatModelChoice, setAiChatModel } from '../services/ai-model'
 import {
   disconnectBitbucket,
@@ -209,6 +210,9 @@ export function registerAiIpc(): void {
       return { started: true }
     }
   )
+
+  // AI 답변 1개를 핵심 요약 평문으로 만든다. 요약 복사 버튼에서만 부른다 (AI_GUARDRAILS 8.11)
+  ipcMain.handle('ai:summarizeMessage', (_event, messageId: unknown) => summarizeAiMessage(messageId))
 
   ipcMain.handle('ai:cancel', (_event, chatId: number) => {
     return { success: cancelAiQuery(chatId) }

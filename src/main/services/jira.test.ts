@@ -34,6 +34,7 @@ import {
   computeRetryDelayMs,
   disconnectJira,
   getDefaultJiraProjectKey,
+  getJiraIssueDetail,
   getJiraIssueUrl,
   getJiraStatus,
   getJiraVersion,
@@ -57,6 +58,8 @@ import {
   MAX_SEARCH_ISSUES,
   MAX_UPDATED_MINUTES,
   saveJiraCredentials,
+  searchJiraIssuesForAi,
+  MAX_AI_SEARCH_ISSUES,
   setDefaultJiraProjectKey,
   verifyStoredJira
 } from './jira'
@@ -1037,6 +1040,76 @@ describe('나에게 온 요청 (할당·멘션)', () => {
 
   it('멘션: JQL 에 들어가는 accountId 를 네트워크 전에 검증한다', async () => {
     await expect(listMentionRequests('a" OR project = X', NOW)).rejects.toThrow('잘못된 Jira 계정 id')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('AI 조회 (getJiraIssueDetail·searchJiraIssuesForAi)', () => {
+  beforeEach(connect)
+
+  it('티켓 상세는 이슈 GET 1회로 본문·보고자·댓글을 함께 받는다', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        key: 'PROJ-7',
+        fields: {
+          summary: '토큰 갱신',
+          status: { name: '진행 중', statusCategory: { key: 'indeterminate' } },
+          reporter: { displayName: '보고자' },
+          created: '2026-11-01T10:00:00.000+0900',
+          description: { type: 'doc', content: [] },
+          comment: {
+            total: 2,
+            comments: [
+              { author: { displayName: 'A' }, created: '2026-11-02', body: 'first' },
+              null
+            ]
+          }
+        }
+      })
+    )
+
+    const issue = await getJiraIssueDetail('PROJ-7')
+
+    const url = new URL(calledUrls()[0])
+    expect(url.pathname).toBe('/rest/api/3/issue/PROJ-7')
+    expect(url.searchParams.get('fields')).toContain('description')
+    expect(url.searchParams.get('fields')).toContain(',reporter,created,comment')
+    expect(issue.summary).toBe('토큰 갱신')
+    expect(issue.reporterName).toBe('보고자')
+    expect(issue.comments).toEqual([{ author: 'A', created: '2026-11-02', body: 'first' }])
+    expect(issue.commentTotal).toBe(2)
+  })
+
+  it('잘못된 키는 요청 전에 막는다', async () => {
+    await expect(getJiraIssueDetail('PROJ-1) OR x')).rejects.toThrow('잘못된 Jira 이슈 키')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('404 는 티켓 문구로 바꾼다', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 404 }))
+    await expect(getJiraIssueDetail('PROJ-404')).rejects.toThrow('PROJ-404을(를) 찾을 수 없거나')
+  })
+
+  it('JQL 검색은 목록 필드만 요청하고 상한으로 자른다', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        issues: Array.from({ length: 60 }, (_, i) => ({ key: `PROJ-${i + 1}`, fields: { summary: `s${i}` } })),
+        nextPageToken: 'next'
+      })
+    )
+
+    const result = await searchJiraIssuesForAi('  project = PROJ  ', 999)
+
+    const params = new URL(calledUrls()[0]).searchParams
+    expect(params.get('jql')).toBe('project = PROJ')
+    expect(params.get('fields')).not.toContain('description')
+    expect(result.issues).toHaveLength(MAX_AI_SEARCH_ISSUES)
+    expect(result.truncated).toBe(true)
+  })
+
+  it('빈 JQL 과 너무 긴 JQL 은 요청하지 않는다', async () => {
+    await expect(searchJiraIssuesForAi('   ', 10)).rejects.toThrow('비어')
+    await expect(searchJiraIssuesForAi('x'.repeat(1001), 10)).rejects.toThrow('1000자')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

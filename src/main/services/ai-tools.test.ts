@@ -144,10 +144,12 @@ describe('get_todo', () => {
 })
 
 describe('자동 허용 도구 목록', () => {
-  // 기존 10종 + 회의 기록 도구 2종. (플랜은 "11 → 13"이라 적었지만 실제 기존 목록은 10종이다.)
-  it('조회 도구 12종이고 회의 기록 도구 2종을 포함한다', async () => {
-    expect(LINKWORK_TOOL_NAMES).toHaveLength(12)
-    expect(new Set(LINKWORK_TOOL_NAMES).size).toBe(12)
+  // 기존 10종 + 회의 기록 도구 2종 + Jira 조회 도구 2종.
+  it('조회 도구 14종이고 회의 기록·Jira 도구를 포함한다', async () => {
+    expect(LINKWORK_TOOL_NAMES).toHaveLength(14)
+    expect(new Set(LINKWORK_TOOL_NAMES).size).toBe(14)
+    expect(LINKWORK_TOOL_NAMES).toContain('mcp__linkwork__get_jira_issue')
+    expect(LINKWORK_TOOL_NAMES).toContain('mcp__linkwork__search_jira_issues')
     expect(MEETING_TOOL_NAMES).toEqual(['mcp__linkwork__search_meetings', 'mcp__linkwork__get_meeting_excerpt'])
     for (const name of MEETING_TOOL_NAMES) expect(LINKWORK_TOOL_NAMES).toContain(name)
     expect(LINKWORK_TOOL_NAMES).not.toContain('mcp__linkwork__fetch_url')
@@ -158,5 +160,7 @@ describe('자동 허용 도구 목록', () => {
     const names = server.tools.map((t) => t.name)
     expect(names).toContain('search_meetings')
     expect(names).toContain('get_meeting_excerpt')
+    expect(names).toContain('get_jira_issue')
+    expect(names).toContain('search_jira_issues')
   })
 })

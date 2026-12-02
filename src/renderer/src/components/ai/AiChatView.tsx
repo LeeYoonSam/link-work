@@ -15,7 +15,7 @@ import type {
   AiSuggestionCategory,
   AiWriteMode
 } from '../../types'
-import { AlertTriangleIcon, Card, ImageIcon, XIcon, button } from '../ui'
+import { AlertTriangleIcon, Card, CheckIcon, CopyIcon, ImageIcon, XIcon, button, showToast } from '../ui'
 
 // 채팅별 데이터 작성 모드 선택지. 입력창 아래 모드 select 에 이 순서로 표시한다
 export const WRITE_MODES: { value: AiWriteMode; label: string; title: string }[] = [
@@ -1129,8 +1129,95 @@ function MessageBubble({
     )
   }
   return (
-    <div className="max-w-[85%] bg-gray-50 border border-gray-200 rounded-lg rounded-tl-none px-4 py-3">
-      <MarkdownContent content={message.content} compact onInternalLink={onInternalLink} />
+    <div className="max-w-[85%] flex flex-col items-start gap-1">
+      <div className="w-full bg-gray-50 border border-gray-200 rounded-lg rounded-tl-none px-4 py-3">
+        <MarkdownContent content={message.content} compact onInternalLink={onInternalLink} />
+      </div>
+      {message.id > 0 && message.content.trim() && <AnswerCopyActions message={message} />}
+    </div>
+  )
+}
+
+const COPIED_RESET_MS = 1500
+
+// AI 답변 아래 복사 버튼 2개. 전체 복사는 답변 원문(Markdown)을, 요약 복사는 main 이 만든 핵심 요약 평문을 복사한다.
+// 요약은 메시지별로 한 번만 만들고 다시 누르면 같은 요약을 복사한다(AI 호출 비용을 아낀다).
+export function AnswerCopyActions({ message }: { message: Pick<AiMessage, 'id' | 'content'> }): React.ReactNode {
+  const [copied, setCopied] = useState<'full' | 'summary' | null>(null)
+  const [summarizing, setSummarizing] = useState(false)
+  const summaryRef = useRef<string | null>(null)
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (resetTimer.current) clearTimeout(resetTimer.current)
+  }, [])
+
+  const markCopied = (kind: 'full' | 'summary'): void => {
+    setCopied(kind)
+    if (resetTimer.current) clearTimeout(resetTimer.current)
+    resetTimer.current = setTimeout(() => setCopied(null), COPIED_RESET_MS)
+  }
+
+  const copyText = async (text: string, kind: 'full' | 'summary'): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text)
+      markCopied(kind)
+    } catch {
+      // 요약을 기다리는 동안 다른 앱으로 옮기면 창 포커스가 없어 복사가 거부된다. 요약은 남아 있어 다시 누르면 복사된다
+      showToast({
+        message:
+          kind === 'summary' && summaryRef.current
+            ? '요약은 만들었지만 복사하지 못했습니다. 다시 누르면 복사합니다.'
+            : '클립보드에 복사하지 못했습니다.'
+      })
+    }
+  }
+
+  const copySummary = async (): Promise<void> => {
+    if (summarizing) return
+    if (summaryRef.current) {
+      await copyText(summaryRef.current, 'summary')
+      return
+    }
+    setSummarizing(true)
+    try {
+      const result = await window.api.ai.summarizeMessage(message.id)
+      if (!result.ok) {
+        showToast({ message: `요약하지 못했습니다: ${result.error}` })
+        return
+      }
+      summaryRef.current = result.text
+      await copyText(result.text, 'summary')
+    } catch {
+      showToast({ message: '요약하지 못했습니다.' })
+    } finally {
+      setSummarizing(false)
+    }
+  }
+
+  const action = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors disabled:opacity-60 disabled:hover:bg-transparent'
+  return (
+    <div className="flex items-center gap-1 pl-1">
+      <button type="button" className={action} onClick={() => void copyText(message.content, 'full')} title="답변 전체를 Markdown 으로 복사합니다">
+        {copied === 'full' ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+        {copied === 'full' ? '복사됨' : '전체 복사'}
+      </button>
+      <button
+        type="button"
+        className={action}
+        onClick={() => void copySummary()}
+        disabled={summarizing}
+        title="AI 가 핵심만 간추린 요약을 복사합니다"
+      >
+        {summarizing ? (
+          <span className="inline-block w-3 h-3 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin" />
+        ) : copied === 'summary' ? (
+          <CheckIcon size={12} />
+        ) : (
+          <CopyIcon size={12} />
+        )}
+        {summarizing ? '요약 중…' : copied === 'summary' ? '복사됨' : '요약 복사'}
+      </button>
     </div>
   )
 }

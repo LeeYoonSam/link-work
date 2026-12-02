@@ -46,7 +46,7 @@ LinkWork의 "AI 대화" 메뉴가 어떤 구조와 흐름으로 동작하는지 
 │  ai-agent.ts      Agent SDK query() 실행/스트리밍/취소/세션     │
 │   ├─ canUseTool   도구 화이트리스트 강제                       │
 │   └─ ai-audit.ts  감사 로그 (ai_audit_log)                   │
-│  ai-tools.ts      조회 도구 12종 + fetch_url (in-process MCP)  │
+│  ai-tools.ts      조회 도구 14종 + fetch_url (in-process MCP)  │
 │   ├─ database.ts  getAiReadOnlyDatabase() ← 읽기 전용 커넥션   │
 │   ├─ google-calendar.ts  getEventsInRange()                 │
 │   ├─ notion.ts    Notion API (페이지 읽기)                     │
@@ -74,11 +74,13 @@ LinkWork의 "AI 대화" 메뉴가 어떤 구조와 흐름으로 동작하는지 
 | `src/main/services/ai-agent.ts` | 쿼리 실행 엔진. 시스템 프롬프트, 스트리밍 중계, 취소, 세션 resume, 진행상태 보관, 동시 실행 상한, 도구 게이트(canUseTool) |
 | `src/main/services/ai-tools.ts` | LinkWork 조회 도구 + 외부 지식 도구(Notion/Bitbucket/웹) 정의 (zod 스키마 + SQL). 자동 허용 목록 `LINKWORK_TOOL_NAMES` |
 | `src/main/services/ai-assistant-tools.ts` | 회의 액션아이템 조회 도구 `list_meeting_action_items` |
+| `src/main/services/ai-jira-tools.ts` | Jira 조회 도구 `get_jira_issue`·`search_jira_issues`. 앱의 Jira 연동 토큰으로 `jira.ts` 의 GET(`getJiraIssueDetail`·`searchJiraIssuesForAi`)을 부르고 본문·댓글을 평문으로 줄인다 |
+| `src/main/services/ai-message-summary.ts` | AI 답변 요약 복사 `summarizeAiMessage`(`ai:summarizeMessage`, 6.4절). 헤드리스 1회 실행, 도구 0개 |
 | `src/main/services/ai-meeting-tools.ts` | 회의 기록 도구 `search_meetings`·`get_meeting_excerpt`(읽기 전용 커넥션), 결과 상한, 시각 링크 `recordingLink`, 질의 단위 누적 예산 `checkMeetingBudget`·호출별 예약 상한 `meetingToolReserveChars` |
 | `src/main/services/ai-write-tools.ts` | 쓰기 도구 5종 (생성 3종 `create_todo`/`create_todos`/`create_memo` + 수정 2종 `update_todo`/`update_memo`, 채팅별 쓰기 모드 게이트 — 가드레일 문서 7절). `create_todos` 는 할 일 1~20건을 한 트랜잭션으로 만든다 |
 | `src/main/services/ai-audit.ts` | 감사 로그 기록 헬퍼 |
-| `src/main/services/ai-model.ts` | 모델 패밀리 레지스트리(`AI_MODEL_FAMILIES`), AI 대화 모델 선택 저장(`ai_model`), 동적 라벨 캐시(`ai_model_labels`). 헤드리스 호출(회의 전 브리핑·에픽 AI 요약)용 고정 ID 매핑(`resolveAiModelId`)도 둔다 |
-| `src/main/services/ai-headless.ts` | 창 없이 Claude 를 1회 실행하고 JSON 을 zod 로 검증하는 `runHeadlessJson`, 헤드리스 LLM 직렬화 줄 `runLlmSerialized`. AI 대화가 아니라 회의 전 브리핑·에픽 AI 요약이 쓴다. 도구는 0개다 |
+| `src/main/services/ai-model.ts` | 모델 패밀리 레지스트리(`AI_MODEL_FAMILIES`), AI 대화 모델 선택 저장(`ai_model`), 동적 라벨 캐시(`ai_model_labels`). 헤드리스 호출(회의 전 브리핑·에픽 AI 요약·답변 요약 복사)용 고정 ID 매핑(`resolveAiModelId`)도 둔다 |
+| `src/main/services/ai-headless.ts` | 창 없이 Claude 를 1회 실행하고 JSON 을 zod 로 검증하는 `runHeadlessJson`, 헤드리스 LLM 직렬화 줄 `runLlmSerialized`. AI 대화가 아니라 회의 전 브리핑·에픽 AI 요약·AI 답변 요약 복사가 쓴다. 도구는 0개다 |
 | `src/main/services/notion.ts` | Notion 연동 (토큰 safeStorage 저장, 페이지/DB 조회 API) |
 | `src/main/services/notion-markdown.ts` | Notion 블록 → 마크다운 변환 (순수 함수, 단위 테스트) |
 | `src/main/services/bitbucket.ts` | Bitbucket 연동. 이메일과 API token 을 safeStorage 로 암호화해 저장하고, 저장소 폴더 목록·파일 내용을 읽는다. 오늘 화면의 리뷰 요청 PR 조회(`listReviewRequests`)도 여기 있다 |
@@ -92,7 +94,7 @@ LinkWork의 "AI 대화" 메뉴가 어떤 구조와 흐름으로 동작하는지 
 | `src/preload/index.ts` | `window.api.ai` 노출 |
 | `src/renderer/src/stores/aiChatStore.ts` | 채팅 상태 관리 (zustand). 앱 수준 스트림 구독 `installAiStreamSync`, 다른 화면에서 채팅을 여는 `startChatWith` |
 | `src/renderer/src/App.tsx` | 메인 창 마운트 때 `installAiStreamSync()` 를 1번 부른다 |
-| `src/renderer/src/components/ai/AiChatView.tsx` | 채팅 UI 전체 (이미지 첨부, 모델·모드 선택, 빈 화면 설명문·추천 질문 그리드 `SuggestionGrid`·폴백 `FALLBACK_SUGGESTIONS`) |
+| `src/renderer/src/components/ai/AiChatView.tsx` | 채팅 UI 전체 (이미지 첨부, 모델·모드 선택, AI 답변 아래 복사 버튼 `AnswerCopyActions`(6.4절), 빈 화면 설명문·추천 질문 그리드 `SuggestionGrid`·폴백 `FALLBACK_SUGGESTIONS`) |
 | `src/renderer/src/types/index.ts` | `AiChat`, `AiMessage`, `AiStreamEvent`, `AiAPI` 등 타입 |
 
 ## 5. 데이터 모델
@@ -213,6 +215,20 @@ ai_audit_log (                      -- 감사 로그 (가드레일 문서 참고
 - 앱 시작 시 정리: `registerAiIpc` 가 메시지가 없는 대화를 모두 한 번 지운다(`purgeEmptyChats`). 시작 시점에는 진행 중인 응답이 없다. 지운 개수를 로그로 남긴다.
 - 메시지를 한 번이라도 보낸 대화는 `ai:send` 가 응답 실행 전에 사용자 메시지를 저장하므로 메시지가 1개 이상이다.
 
+### 6.4 AI 답변 복사 (`AnswerCopyActions`, `ai:summarizeMessage`)
+
+저장된 AI 답변(`id > 0`, 본문이 있는 assistant 메시지) 말풍선 아래에 버튼 2개를 둔다. 스트리밍 중인 답변에는 없다.
+
+| 버튼 | 동작 |
+|---|---|
+| 전체 복사 | 답변 원문(Markdown)을 그대로 클립보드에 넣는다. AI 를 부르지 않는다 |
+| 요약 복사 | `ai:summarizeMessage(messageId)` 로 핵심 요약 평문을 받아 클립보드에 넣는다. 누르는 동안 "요약 중…"을 보이고, 같은 메시지를 다시 누르면 받아 둔 요약을 다시 복사한다 |
+
+- 복사하면 버튼 글자가 1.5초 동안 "복사됨"으로 바뀐다. 요약·복사 실패는 토스트로 알린다.
+- `ai:summarizeMessage(messageId: number)` → `{ ok: true, text } | { ok: false, error }`. main 은 메시지 id 로 assistant 행만 읽어 요약한다(renderer 가 보낸 텍스트를 쓰지 않는다).
+- 요약 형식: 첫 줄은 결론 한 문장, 그 아래 `- ` 로 시작하는 핵심 항목 2~6줄의 평문이다. 표·제목·굵게 같은 Markdown 문법과 `linkwork://` 주소는 뺀다. 결정·숫자·날짜·티켓 키·담당자·다음 할 일은 남긴다.
+- 모델은 `resolveAiModelId('sonnet')`, 헤드리스 LLM 직렬화 줄(`runLlmSerialized`)을 거친다. 가드레일은 [AI_GUARDRAILS.md](./AI_GUARDRAILS.md) 8.11절에 있다.
+
 ### 스트리밍 프로토콜 (`ai:stream` 이벤트)
 
 | event | payload | 의미 |
@@ -250,8 +266,8 @@ ai_audit_log (                      -- 감사 로그 (가드레일 문서 참고
 모두 읽기 전용이며 전체 이름은 `mcp__linkwork__<이름>`. LinkWork 데이터 도구는
 읽기 전용 DB 커넥션을 사용한다.
 
-자동 허용 목록 `LINKWORK_TOOL_NAMES`(`ai-tools.ts`)는 12종이다. 8.1절의 10종과 8.2절의
-`get_notion_page`·`read_bitbucket` 이다. 그중 회의 기록 도구 2종(`MEETING_TOOL_NAMES`)은 `allowedTools` 에서 빼고
+자동 허용 목록 `LINKWORK_TOOL_NAMES`(`ai-tools.ts`)는 14종이다. 8.1절의 10종과 8.2절의
+`get_notion_page`·`read_bitbucket`·`get_jira_issue`·`search_jira_issues` 다. 그중 회의 기록 도구 2종(`MEETING_TOOL_NAMES`)은 `allowedTools` 에서 빼고
 `canUseTool` 이 허용한다. 질의 단위 누적 예산과 `fetch_url` 게이트(8.1.1절)를 걸기 위해서다.
 `fetch_url` 은 이 목록 밖이며 조건부 승인을 거친다.
 
@@ -289,7 +305,9 @@ ai_audit_log (                      -- 감사 로그 (가드레일 문서 참고
 |---|---|---|
 | `get_notion_page` | Notion 페이지 내용을 마크다운으로 읽기 (URL 또는 ID, DB면 항목 목록). 토큰 경로의 유일한 Notion 도구 | 자동 허용 (사용자 소유 데이터, 토큰 등록 필요) |
 | Notion 커넥터 2종 | `mcp__claude_ai_Notion__notion-search`/`notion-fetch` (claude.ai 커넥터) | 자동 허용 (읽기 전용, 커넥터 연결 필요) |
-| Atlassian(Jira) 커넥터 6종 | Jira 티켓·프로젝트·JQL 검색 + Atlassian 통합 검색/리소스 본문 읽기 (claude.ai 커넥터, `mcp__claude_ai_Atlassian_Rovo__…`) | 자동 허용 (읽기 전용, 커넥터 연결 필요) |
+| `get_jira_issue` | Jira 티켓 1건의 본문·최근 댓글·연결 이슈·첨부 이름 (앱 Jira 연동 토큰, GET) | 자동 허용 (읽기 전용, Jira 연동 필요) |
+| `search_jira_issues` | JQL 검색 목록(키·제목·상태·담당·갱신일, 최대 50건). 본문은 `get_jira_issue` 로 읽는다 | 자동 허용 (읽기 전용, Jira 연동 필요) |
+| Atlassian 커넥터 6종 | Confluence 문서 등 Atlassian 통합 검색/리소스 본문 읽기 (claude.ai 커넥터, `mcp__claude_ai_Atlassian_Rovo__…`) | 자동 허용 (읽기 전용, 커넥터 연결 필요) |
 | Slack 커넥터 2종 | `mcp__claude_ai_Slack__slack_read_thread`/`slack_read_channel` — 스레드·채널 메시지 읽기 (claude.ai 커넥터) | 자동 허용 (읽기 전용, 커넥터 연결 필요). 도구 이름은 감사 로그로 아직 실측하지 않았다 |
 | `read_bitbucket` | bitbucket.org 링크의 저장소 폴더 목록이나 파일 내용을 읽기 | 자동 허용 (사용자 소유 데이터, Bitbucket 연동 필요) |
 | `fetch_url` | 일반 웹 페이지를 텍스트로 읽기 (Notion·Bitbucket URL은 API로 위임) | **조건부 승인 카드** — 사용자 메시지에 없는 호스트는 HITL |
@@ -306,15 +324,19 @@ ai_audit_log (                      -- 감사 로그 (가드레일 문서 참고
      이 경로의 AI 도구는 `get_notion_page` 하나다. 제목 검색은 커넥터의 `notion-search` 가 있을 때만 한다.
      토큰 등록 시 시스템 프롬프트가 이 경로를 우선 지시한다. 미연동이면 `get_notion_page` 는
      설정 > 연동의 Notion 카드로 안내하는 문구를 돌려준다.
-- **Atlassian(Jira) 연동 (claude.ai 커넥터)**: 구독 계정에 Atlassian 커넥터가 연결돼
-  있으면 SDK 쿼리에 계정 레벨로 자동 로드된다 (Notion 커넥터와 동일한 메커니즘). 앱은
+- **Jira 조회 (앱 연동 토큰, 기본)**: `get_jira_issue`·`search_jira_issues` 는 프로젝트 화면과 같은
+  Jira 연동 토큰(설정 > 연동의 Jira 카드)으로 Jira REST 를 GET 으로 읽는다(`ai-jira-tools.ts` → `jira.ts`).
+  claude.ai 커넥터의 연결 상태나 서버 이름과 상관없이 동작한다. 본문·댓글은 ADF 를 평문으로 바꿔
+  본문 8,000자, 댓글 최근 10개·각 1,000자로 자른다. 미연동이면 도구가 Jira 카드 안내를 오류로 돌려준다.
+  시스템 프롬프트는 티켓 키·`atlassian.net` 링크 질문에 이 두 도구를 쓰게 하고, 하위 작업은 JQL `parent = KEY` 로 찾게 한다
+  (가드레일 문서 8.2절 a).
+- **Atlassian 커넥터 (보조)**: 구독 계정에 Atlassian 커넥터가 연결돼 있으면 SDK 쿼리에 계정 레벨로
+  자동 로드된다 (Notion 커넥터와 동일한 메커니즘). 앱은 서버 이름 `claude_ai_Atlassian_Rovo` 의
   읽기 전용 6종(`CLAUDE_AI_ATLASSIAN_READ_TOOLS` —
   `getAccessibleAtlassianResources`/`getVisibleJiraProjects`/`getJiraIssue`/
-  `searchJiraIssuesUsingJql`/`search`/`fetch`)만 화이트리스트에 허용하고, 쓰기 도구
-  (create/edit/comment/transition 등)는 catch-all 거부한다 (가드레일 문서 8.2절).
-  도구는 ToolSearch 뒤에 지연 로드되므로 `HARNESS_ALLOWED_TOOLS`의 ToolSearch 허용이
-  전제 조건. 앱이 연결 여부를 감지할 수 없어 시스템 프롬프트는 "도구가 있으면 사용,
-  없으면 claude.ai에서 커넥터 연결 안내"로 서술한다.
+  `searchJiraIssuesUsingJql`/`search`/`fetch`)만 화이트리스트에 허용하고, 쓰기 도구와
+  다른 서버 이름의 Atlassian 커넥터 도구는 catch-all 거부한다 (가드레일 문서 8.2절 b).
+  시스템 프롬프트는 Confluence 문서가 필요할 때만 `search`·`fetch` 를 쓰게 안내한다.
 - **Slack 읽기 (claude.ai 커넥터)**: 구독 계정에 Slack 커넥터가 연결돼 있으면 Notion·Atlassian
   커넥터와 같은 방식으로 자동 로드된다. 앱은 `CLAUDE_AI_SLACK_READ_TOOLS` 2종
   (`slack_read_thread`/`slack_read_channel`)만 `allowedTools` 와 `canUseTool` 에서 허용한다.

@@ -884,6 +884,91 @@ export async function listChildIssues(
   return searchByKeyChunks('parent', parentKeys)
 }
 
+// ── AI 대화 조회 도구 (services/ai-jira-tools.ts, docs/AI_GUARDRAILS.md §8.2) ──
+// 둘 다 GET 이다. 프로젝트 화면과 같은 토큰으로 읽고 Jira 에 되쓰지 않는다.
+
+/** AI 검색 한 번에 돌려줄 이슈 상한 */
+export const MAX_AI_SEARCH_ISSUES = 50
+/** AI 가 넘기는 JQL 길이 상한 */
+export const MAX_AI_JQL_LENGTH = 1000
+
+const AI_SEARCH_FIELDS = 'summary,status,issuetype,priority,parent,assignee,duedate,updated,labels,fixVersions'
+
+export interface JiraIssueComment {
+  author: string | null
+  created: string | null
+  /** ADF 원본 */
+  body: unknown
+}
+
+export interface JiraIssueDetail extends JiraSearchIssue {
+  reporterName: string | null
+  created: string | null
+  /** 오래된 것부터. Jira 가 이슈 응답에 실어 준 만큼이다 */
+  comments: JiraIssueComment[]
+  /** Jira 가 센 전체 댓글 수 */
+  commentTotal: number
+}
+
+interface RawIssueDetail extends RawSearchIssue {
+  fields?: RawSearchIssue['fields'] & {
+    reporter?: { displayName?: string } | null
+    created?: string | null
+    comment?: {
+      total?: number
+      comments?: Array<{ author?: { displayName?: string } | null; created?: string; body?: unknown } | null>
+    } | null
+  }
+}
+
+/** 티켓 1건의 본문·댓글·연결 이슈. 없거나 권한이 없으면 그 뜻의 오류를 던진다 */
+export async function getJiraIssueDetail(issueKey: string): Promise<JiraIssueDetail> {
+  const key = assertIssueKey(issueKey)
+  const fields = `${SEARCH_FIELDS},reporter,created,comment`
+  let raw: RawIssueDetail
+  try {
+    raw = (await jiraRequest(
+      `/rest/api/3/issue/${key}?${new URLSearchParams({ fields })}`
+    )) as RawIssueDetail
+  } catch (err) {
+    // 404 공용 문구는 프로젝트·버전용이다. 티켓에 맞는 문구로 바꾼다
+    if ((err as { status?: number }).status === 404) {
+      throw new Error(`Jira 티켓 ${key}을(를) 찾을 수 없거나 볼 권한이 없습니다.`)
+    }
+    throw err
+  }
+  const f = raw.fields ?? {}
+  const comments: JiraIssueComment[] = []
+  for (const c of f.comment?.comments ?? []) {
+    if (!c) continue
+    comments.push({ author: c.author?.displayName ?? null, created: c.created ?? null, body: c.body ?? null })
+  }
+  return {
+    ...toSearchIssue({ ...raw, key: raw.key ?? key }),
+    reporterName: f.reporter?.displayName ?? null,
+    created: f.created ?? null,
+    comments,
+    commentTotal: typeof f.comment?.total === 'number' ? f.comment.total : comments.length
+  }
+}
+
+/**
+ * AI 가 만든 JQL 로 검색한다. 결과는 본문 없이 목록용 필드만 담는다.
+ * JQL 은 사용자 계정 권한 안의 읽기 질의라 형식 대신 길이만 제한한다.
+ */
+export async function searchJiraIssuesForAi(
+  jql: string,
+  limit: number
+): Promise<{ issues: JiraSearchIssue[]; truncated: boolean }> {
+  const trimmed = jql.trim()
+  if (!trimmed) throw new Error('JQL 이 비어 있습니다.')
+  if (trimmed.length > MAX_AI_JQL_LENGTH) throw new Error(`JQL 은 ${MAX_AI_JQL_LENGTH}자 이하여야 합니다.`)
+  const capped = Math.max(1, Math.min(Math.floor(limit), MAX_AI_SEARCH_ISSUES))
+  return searchJql<RawSearchIssue, JiraSearchIssue>(trimmed, AI_SEARCH_FIELDS, capped, (raw) =>
+    raw.key ? toSearchIssue(raw) : null
+  )
+}
+
 // ── 나에게 온 요청 (services/request-inbox.ts, docs/ASSISTANT.md §11.6) ──
 
 /** 요청으로 보는 기간(일). 이보다 오래된 할당·멘션은 모으지 않는다 */

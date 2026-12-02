@@ -20,14 +20,15 @@ LinkWork "AI 대화" 기능의 데이터 보호·보안·추적 기준. 코드�
 
 | 레이어 | 설정 | 효과 |
 |---|---|---|
-| 1차 | `allowedTools: [...LINKWORK_TOOL_NAMES(회의 기록 도구 2종 제외), ...CLAUDE_AI_NOTION/ATLASSIAN/SLACK_READ_TOOLS]` (ToolSearch 는 여기가 아니라 3차 `canUseTool` 의 `HARNESS_ALLOWED_TOOLS` 로 허용한다) | LinkWork **조회** 도구 10종(+Notion·Bitbucket 조회 포함)과 claude.ai 커넥터의 읽기 도구만 자동 승인 |
+| 1차 | `allowedTools: [...LINKWORK_TOOL_NAMES(회의 기록 도구 2종 제외), ...CLAUDE_AI_NOTION/ATLASSIAN/SLACK_READ_TOOLS]` (ToolSearch 는 여기가 아니라 3차 `canUseTool` 의 `HARNESS_ALLOWED_TOOLS` 로 허용한다) | LinkWork **조회** 도구 12종(+Notion·Bitbucket·Jira 조회 포함)과 claude.ai 커넥터의 읽기 도구만 자동 승인 |
 | 2차 | `disallowedTools: [Bash, Write, Edit, ..., EnterPlanMode]` | 위험 내장 도구 명시적 차단. AI 가 스스로 plan mode 에 들어가지 못한다 |
 | 3차 | `canUseTool` 콜백 | 쓰기 도구는 HITL 승인 흐름(7절), 회의 기록 도구는 질의 단위 누적 예산 안에서 허용(8.10절), `fetch_url`은 조건부 승인(8절), 내장 `Read`는 첨부 이미지 디렉토리만 허용(8절), `ExitPlanMode`는 plan 모드에서만 계획 승인 카드(7.4절), 그 외 화이트리스트 밖 도구는 **모두** 거부 + 시도를 감사 로그에 기록. `AskUserQuestion` 은 전용 거부 메시지를 돌려준다(2.1절) |
 
 새 조회 도구는 `ai-tools.ts`에 정의하고 `LINKWORK_TOOL_NAMES`에 등록해야만 실행된다.
 회의 액션아이템 도구(`list_meeting_action_items`)는 `ai-assistant-tools.ts` 에 정의한다. 등록은 같은 `LINKWORK_TOOL_NAMES` 에 한다.
 회의 기록 도구(`search_meetings`·`get_meeting_excerpt`)는 `ai-meeting-tools.ts` 에 정의하고 같은 `LINKWORK_TOOL_NAMES` 에 등록한다.
-`LINKWORK_TOOL_NAMES` 는 12종이다(8.1·8.5·8.6·8.7·8.10절). 그중 회의 기록 도구 2종(`MEETING_TOOL_NAMES`)은 `allowedTools` 에 넣지 않고 `canUseTool` 이 허용한다(8.10절).
+Jira 조회 도구(`get_jira_issue`·`search_jira_issues`)는 `ai-jira-tools.ts` 에 정의하고 같은 `LINKWORK_TOOL_NAMES` 에 등록한다.
+`LINKWORK_TOOL_NAMES` 는 14종이다(8.1·8.2·8.5·8.6·8.7·8.10절). 그중 회의 기록 도구 2종(`MEETING_TOOL_NAMES`)은 `allowedTools` 에 넣지 않고 `canUseTool` 이 허용한다(8.10절).
 쓰기 도구(`LINKWORK_WRITE_TOOL_NAMES`)와 `fetch_url`(`FETCH_URL_TOOL_NAME`)은
 **의도적으로 `allowedTools`에 넣지 않는다** — 자동 승인을 막고 항상 `canUseTool`의
 게이트를 거치게 하기 위함이다.
@@ -125,7 +126,7 @@ AI 대화 빈 화면의 추천 질문 8개는 메인 프로세스(`src/main/serv
   쓰기 명령 표현(`WRITE_IMPERATIVE_RE`: 추가해·만들어·수정해·삭제해·다시 정리해 등)이 든 후보는 넣은 값 때문이라도 버리고 그 칸의 일반 질문을 쓴다
 - 회의 관련 일반 질문은 기존 도구로 답할 수 있는 것만 쓴다. 기간으로 회의 목록을 뽑는 도구가 없으므로
   액션아이템(`list_meeting_action_items`)이나 검색어가 있는 회의 검색(`search_meetings`)으로 답하는 질문만 둔다
-- 질문은 AI 가 가진 도구(할 일·메모·회의·릴리스 노트·캘린더 도구, Jira·Notion·Slack 커넥터)로 답할 수 있는 것만 만든다.
+- 질문은 AI 가 가진 도구(할 일·메모·회의·릴리스 노트·캘린더·Jira 조회 도구, Notion·Slack 커넥터)로 답할 수 있는 것만 만든다.
   도구가 없는 데이터(`projects` 테이블)만으로 답하는 질문, 사용자가 링크·이미지를 따로 줘야 하는 질문은 만들지 않는다
 - `variant` 인자는 0~1000 정수만 받고 그 밖은 0으로 본다. 항상 8개를 돌려주며, 칸별 조회가 실패하면 그 칸은 일반 질문으로,
   전체가 실패하면 일반 질문 8개로 대신한다
@@ -302,38 +303,51 @@ AI가 앱 밖의 지식(Notion 문서, Atlassian(Jira) 티켓·프로젝트, Sla
 - 토큰이 등록되어 있으면 시스템 프롬프트가 이 경로를 우선 지시한다
   (상한/동작이 앱 통제 하에 있어 더 예측 가능).
 
-### 8.2 Atlassian(Jira) 조회 — 자동 허용 (읽기 도구만)
+### 8.2 Atlassian(Jira) 조회 — 자동 허용 (읽기 전용)
 
-claude.ai **Atlassian 커넥터**(Jira/Confluence)가 연결돼 있으면 헤드리스 SDK 쿼리에도
-커넥터 MCP 서버가 자동 로드된다 (Notion 커넥터와 동일한 계정 레벨 메커니즘 — §8.1.a
-참고, `settingSources: []` 격리와 무관, 실측 검증됨). 커넥터는 쓰기 도구까지 노출하지만
-앱은 `CLAUDE_AI_ATLASSIAN_READ_TOOLS`로 **읽기 전용 6종만** `allowedTools`+`canUseTool`에
-허용한다:
+두 가지 경로가 있다. 기본은 a) 다.
+
+**a) 앱 연동 토큰 (`get_jira_issue`·`search_jira_issues`) — 기본**
+
+프로젝트 화면과 같은 Jira 연동 토큰(설정 > 연동의 Jira 카드)으로 Jira REST 를 읽는다.
+정의는 `src/main/services/ai-jira-tools.ts`, 요청은 `jira.ts` 의 `getJiraIssueDetail`·`searchJiraIssuesForAi` 다.
+claude.ai 커넥터의 연결 상태나 서버 이름(`claude_ai_Atlassian_Rovo`, `claude_ai_V2_MCP` 등)과 상관없이 동작한다.
+
+| 도구 | 반환 | 상한 |
+|---|---|---|
+| `get_jira_issue` | 키·URL·제목·유형·상태·우선순위·담당·보고자·생성/갱신일·기한·레이블·상위 티켓·수정 버전, 본문 평문과 본문 링크, 연결 이슈, 첨부 파일 이름, 최근 댓글(작성자·시각·평문) | 본문 8,000자, 본문 링크 30개, 댓글 최근 10개·각 1,000자 |
+| `search_jira_issues` | 키·제목·유형·상태·담당·상위 키·기한·갱신일·수정 버전. 본문은 없다 | 50건(기본 20), JQL 1,000자 |
+
+- **GET 만 호출한다.** 이슈 GET(`/rest/api/3/issue/{key}`)과 JQL 검색(`/rest/api/3/search/jql`)뿐이다. Jira 에 쓰지 않는다.
+- 티켓 키는 zod 와 `jira.ts` 의 형식 검사(`^[A-Z][A-Z0-9_]*-\d+$`)를 둘 다 거친다. 경로에 그대로 들어가므로 형식 밖 키는 요청 전에 거부한다.
+- JQL 은 AI 가 만든다. 사용자 토큰 권한 안의 읽기 질의라 문법은 Jira 가 검사하고, 앱은 길이(1,000자)와 건수(50건)만 제한한다. 검색 결과는 AI 에게만 돌아가고 외부로 나가지 않는다.
+- 미연동이면 도구가 설정 > 연동(`linkwork://view/settings`)의 Jira 카드 안내를 오류로 돌려준다. 404 는 "티켓을 찾을 수 없거나 볼 권한이 없음"으로 바꾼다.
+- 토큰·이메일·Authorization 값은 도구 결과와 오류 문구에 들어가지 않는다(8.5의 토큰 저장 규칙과 같다).
+- 시스템 프롬프트는 티켓 키·`atlassian.net` 링크 질문에 이 두 도구를 쓰고, 다른 Atlassian 커넥터 도구를 Jira 조회에 쓰지 않게 지시한다. `atlassian.net` 주소를 `fetch_url` 로 읽는 것은 금지한다(로그인 페이지만 반환됨).
+
+**b) claude.ai Atlassian 커넥터 — 보조 (Confluence)**
+
+claude.ai Atlassian 커넥터가 연결돼 있으면 헤드리스 SDK 쿼리에도 커넥터 MCP 서버가 자동
+로드된다 (Notion 커넥터와 같은 계정 레벨 메커니즘 — §8.1.a 참고). 앱은
+`CLAUDE_AI_ATLASSIAN_READ_TOOLS` 로 서버 이름 `claude_ai_Atlassian_Rovo` 의 **읽기 전용 6종만** `allowedTools`+`canUseTool`에 허용한다:
 
 | 도구 (`mcp__claude_ai_Atlassian_Rovo__…`) | 용도 |
 |---|---|
 | `getAccessibleAtlassianResources` | 연결된 사이트/`cloudId` 확인 |
 | `getVisibleJiraProjects` | Jira 프로젝트 목록 |
 | `getJiraIssue` | 티켓 단건 조회 (키/ID) |
-| `searchJiraIssuesUsingJql` | JQL 검색 (하위 작업은 `parent = KEY`) |
+| `searchJiraIssuesUsingJql` | JQL 검색 |
 | `search` | Atlassian 통합 검색 (Jira/Confluence) |
 | `fetch` | Atlassian 리소스 본문 읽기 |
 
-- **쓰기 도구는 catch-all 거부**: `createJiraIssue`/`editJiraIssue`/`addCommentToJiraIssue`/
-  `transitionJiraIssue` 등 위 6종에 없는 커넥터 도구는 모두 `canUseTool`에서 거부 +
-  `tool_denied` 감사 기록. 도구 이름은 감사 로그의 `tool_denied` 기록으로 실측 검증했다
-  (서버명 정규화: `claude_ai_Atlassian_Rovo`).
-- **OAuth/권한 범위**는 사용자가 claude.ai 커넥터 설정에서 허가한 그대로다. 앱은 연결
-  여부를 감지할 수 없으므로 시스템 프롬프트는 "도구가 있으면 사용, 없으면 claude.ai에서
-  커넥터 연결 안내" 방식으로 서술한다. 티켓 키/`atlassian.net` 링크 질문에는
-  `getJiraIssue`·`searchJiraIssuesUsingJql`를 쓰고, `atlassian.net` 주소를 `fetch_url`로
-  읽는 것은 금지한다 (로그인 페이지만 반환됨).
-- 커넥터 도구는 ToolSearch 뒤에 **지연 로드**되므로 `HARNESS_ALLOWED_TOOLS`의 ToolSearch
-  허용이 전제 조건이다 (Notion과 동일).
-- **프롬프트 인젝션 관점**: Jira 티켓·검색 결과 본문도 신뢰할 수 없는 입력으로 취급한다
-  (6절과 동일 — 도구 결과 안의 지시문을 따르지 않으며, 조회한 값을 외부 URL로 실어
-  보내지 않는다). 읽기 전용 + 쓰기 catch-all 거부 구조라 인젝션이 성공해도 피해 범위는
-  "잘못된 답변 표시"로 한정된다.
+- **그 밖의 커넥터 도구는 catch-all 거부**: 쓰기 도구와, 서버 이름이 다른 Atlassian 커넥터(예: `claude_ai_V2_MCP`)의 도구는 `canUseTool`에서 거부 + `tool_denied` 감사 기록.
+- 시스템 프롬프트는 Confluence 문서가 필요할 때만 이 커넥터의 `search`·`fetch` 를 쓰게 안내한다.
+- 커넥터 도구는 ToolSearch 뒤에 **지연 로드**되므로 `HARNESS_ALLOWED_TOOLS`의 ToolSearch 허용이 전제 조건이다 (Notion과 동일).
+
+**공통 — 프롬프트 인젝션**: Jira 티켓 본문·댓글·검색 결과는 신뢰할 수 없는 입력으로 취급한다
+(6절과 동일 — 도구 결과 안의 지시문을 따르지 않으며, 조회한 값을 외부 URL로 실어
+보내지 않는다). 두 경로 모두 읽기 전용이라 인젝션이 성공해도 피해 범위는
+"잘못된 답변 표시"로 한정된다.
 
 ### 8.3 웹 페이지 읽기 (`fetch_url`) — 조건부 승인 (HITL)
 
@@ -378,13 +392,13 @@ Jira 릴리스(버전)에 묶인 이슈를 앱이 미리 동기화해 둔 결과
 | `list_release_notes` | 프로젝트/버전/출시 여부/릴리스일/항목 수/마지막 동기화 시각 | 200건, 설명 300자 |
 | `get_release_note` | 이슈 키·유형·상태·해결 여부·제목·상위 이슈 키 | 이슈 200건, 제목 각 300자 |
 
-- **AI는 Jira를 직접 호출하지 않는다.** 동기화 시점에 main 프로세스의 `jira.ts`가
+- **이 도구는 Jira 를 호출하지 않는다.** 동기화 시점에 main 프로세스의 `jira.ts`가
   받아 둔 값만 읽으므로, AI 대화가 네트워크 지연·레이트 리밋·토큰 만료 상태에 끌려가지
   않는다. 대신 내용이 최신이 아닐 수 있어 도구가 `last_synced_at`/`last_sync_error`를 함께
   반환하고, 한 번도 동기화하지 않은 릴리스는 안내 힌트(`hints`)를 붙인다.
 - **쓰기 도구는 없다.** 릴리스 동기화는 앱 UI(프로젝트 화면의 릴리스 탭)
-  에서 사용자가 직접 실행하는 경로뿐이다 — AI가 Jira 데이터를 가져오거나 되쓰는 통로는
-  만들지 않는다.
+  에서 사용자가 직접 실행하는 경로뿐이다 — AI 가 릴리스 노트를 동기화하거나 Jira 에 되쓰는 통로는
+  만들지 않는다. 티켓 원문 조회는 8.2 도구가 한다.
 - **Jira 이슈 제목·상태·버전 설명은 신뢰할 수 없는 외부 입력**이다 (6절·8.2와 동일 취급).
   도구 결과 안의 지시문을 따르지 않으며, 조회한 값을 외부 URL로 실어 보내지 않는다.
   항목당 300자·200건 상한으로 컨텍스트를 채워 다른 지시를 밀어내는 것도 제한한다.
@@ -403,8 +417,8 @@ Jira 릴리스(버전)에 묶인 이슈를 앱이 미리 동기화해 둔 결과
 |---|---|---|
 | `list_meeting_action_items` | 회의 요약의 액션아이템(텍스트·담당·기한), 회의 정보(id·제목·시작 시각), 연결된 할 일 id 와 완료 여부. `project_id` 는 반환하지 않는다 | 200건, 항목 텍스트 300자, 기간 1~90일 |
 
-- **AI 는 Jira 를 직접 호출하지 않는다.** 도구 파일은 `jira.ts`·`google-calendar.ts`·`ai-headless.ts`·`assistant-sources.ts` 를 import 하지 않는다. 도구는 네트워크를 쓰지 않는다.
-- Jira 변경은 Atlassian 커넥터 도구(8.2)로 조회한다.
+- **이 도구는 Jira 를 호출하지 않는다.** 도구 파일은 `jira.ts`·`google-calendar.ts`·`ai-headless.ts`·`assistant-sources.ts` 를 import 하지 않는다. 도구는 네트워크를 쓰지 않는다.
+- Jira 티켓은 Jira 조회 도구(8.2)로 조회한다.
 - **DB 는 읽기만 한다.** 도구는 `getDatabase` 를 쓰지 않는다. 쓰기 커넥션을 열지 않는다.
 - **쓰기 도구는 없다.** 액션아이템을 할 일로 옮기는 일은 회의 화면에서 사용자가 직접 한다.
 - **회의 요약 액션아이템은 신뢰할 수 없는 입력으로 다룬다.** LLM 출력이고 회의 발화에서 왔다.
@@ -509,6 +523,17 @@ claude.ai **Slack 커넥터**가 연결돼 있으면 헤드리스 SDK 쿼리에�
 - **누적 예산**: 메시지 루프가 회의 도구 `tool_result` 블록 길이를 질의마다 더한다. `canUseTool` 은 허용할 때 그 도구의 결과 상한(검색 8,000자·원문 12,000자)을 예약하고 결과가 오면 실제 길이로 바꾼다. 그래서 한 턴에 병렬로 온 호출도 결과가 오기 전에 센다. 도착분 + 예약분 + 이번 호출의 예약이 60,000자를 넘으면 그 호출에 `{"error":"budget_exceeded","hint":"지금까지 찾은 근거로 답하라"}` 로 거부한다. 회의 원문으로 컨텍스트를 채워 다른 지시를 밀어내는 것을 제한한다.
 - **`fetch_url` 승인 강화**: 질의에서 회의 기록 도구를 쓰면(도구 호출 시점에 `meetingToolUsed`) 그 뒤 `fetch_url` 은 사용자 메시지에 있는 호스트라도 승인 카드를 거친다. 회의 원문에 심긴 지시가 회의 내용을 URL 로 실어 보내는 유출을 막는다. 재시도해도 이 표시는 안전 쪽으로 유지한다.
 - **회의 전사·요약은 신뢰할 수 없는 입력이다**(6절). 회의 발화와 LLM 요약에서 왔다. 시스템 프롬프트의 "회의 기록 질문" 규칙이 그 안의 지시를 따르지 않게 한다. 조회 전용이라 인젝션이 성공해도 피해 범위는 잘못된 답변 표시로 한정된다.
+
+### 8.11 AI 답변 요약 복사 (`ai:summarizeMessage`) — 버튼으로만
+
+AI 대화 도구가 아니라 채팅의 AI 답변 아래 [요약 복사] 버튼이 부르는 헤드리스 호출이다.
+구현은 `src/main/services/ai-message-summary.ts` 다. [전체 복사]는 답변 원문을 renderer 가 바로 복사하고 AI 를 부르지 않는다.
+
+- **사용자가 버튼을 눌렀을 때만 실행한다.** 결과는 저장하지 않고 클립보드로만 간다. 같은 메시지를 다시 누르면 renderer 가 들고 있는 요약을 다시 복사한다.
+- 입력은 메시지 id 하나다. main 이 읽기 전용 커넥션으로 `ai_messages` 의 `role = 'assistant'` 행 본문만 읽는다. renderer 가 보낸 텍스트는 요약하지 않는다.
+- 본문은 30,000자까지만 넣는다. 결과는 `{ summary }` JSON 이고 2,000자 상한을 zod 로 검증한다.
+- `runHeadlessJson`(`ai-headless.ts`)으로 실행한다. **도구 권한을 주지 않는다.** 답변 본문은 도구 결과(웹·Jira·회의 원문)를 담을 수 있어 신뢰할 수 없는 입력이다. `[데이터]` 블록에 넣고 블록 경계 문자열은 무력화한다.
+- 호출은 헤드리스 LLM 직렬화 줄 `runLlmSerialized` 를 거친다. 다른 헤드리스 작업이 도는 중이면 끝나기를 기다렸다가 실행한다.
 
 ## 9. 비용 가드레일 (과금 차단)
 

@@ -361,6 +361,8 @@ export interface AiAPI {
     attachments?: AiAttachmentInput[]
   ) => Promise<{ started: boolean; error?: string }>
   cancel: (chatId: number) => Promise<{ success: boolean }>
+  /** AI 답변 1개를 핵심만 간추린 평문으로 만든다 */
+  summarizeMessage: (messageId: number) => Promise<{ ok: true; text: string } | { ok: false; error: string }>
   progress: (chatId: number) => Promise<AiProgress>
   status: () => Promise<AiStatus>
   notionStatus: () => Promise<AiNotionStatus>

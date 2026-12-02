@@ -1,5 +1,5 @@
 // 창 없이 Claude 를 1회 실행하고 JSON 출력을 zod 로 검증하는 공용 파일.
-// 쓰는 곳: 회의 전 브리핑(docs/ASSISTANT.md §7.5), 에픽 AI 요약(docs/PROJECT_BOARD.md §5.1).
+// 쓰는 곳: 회의 전 브리핑(docs/ASSISTANT.md §7.5), 에픽 AI 요약(docs/PROJECT_BOARD.md §5.1), AI 답변 요약 복사(docs/AI_GUARDRAILS.md §8.11).
 //
 // [가드레일]
 // - 도구 차단: 도구는 0개다. 출력은 zod 스키마로 검증한다. 검증에 실패하면 ok:false 다.
@@ -88,7 +88,7 @@ let running = false
 // 진행 중인 실행의 abort 핸들. cancelAllHeadless 가 쓴다.
 let active: { controller: AbortController; cancelled: boolean } | null = null
 
-// 직렬화(docs/ASSISTANT.md §13): 헤드리스 LLM 을 부르는 기능(회의 전 브리핑·에픽 AI 요약)은 이 줄로 한 번에 하나씩 실행한다.
+// 직렬화(docs/ASSISTANT.md §13): 헤드리스 LLM 을 부르는 기능(회의 전 브리핑·에픽 AI 요약·AI 답변 요약 복사)은 이 줄로 한 번에 하나씩 실행한다.
 // 단일 실행 잠금은 줄 밖의 동시 호출을 BUSY 로 막는 안전장치로 남는다. 줄을 거치면 BUSY 로 실패하지 않고 기다린다.
 let llmChain: Promise<unknown> = Promise.resolve()
 

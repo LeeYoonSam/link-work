@@ -5,6 +5,7 @@ import { MEMO_WITH_CATEGORY_SELECT } from '../utils/memo-helpers'
 import { TODO_TAGS_SUBQUERY } from '../utils/todo-helpers'
 import { getEventsInRange } from './google-calendar'
 import { buildAssistantTools } from './ai-assistant-tools'
+import { buildJiraTools } from './ai-jira-tools'
 import { buildMeetingTools } from './ai-meeting-tools'
 import { buildWriteTools, TRUNCATION_MARKER } from './ai-write-tools'
 import {
@@ -52,6 +53,9 @@ export const LINKWORK_TOOL_NAMES = [
   'get_notion_page',
   // Bitbucket 은 사용자 token 계정의 저장소를 GET 으로만 조회하므로 자동 허용 (AI_GUARDRAILS 8.7)
   'read_bitbucket',
+  // Jira 는 연동 토큰으로 GET 만 한다. 프로젝트 화면과 같은 경로다 (AI_GUARDRAILS 8.2)
+  'get_jira_issue',
+  'search_jira_issues',
   // 회의 액션아이템 도구는 읽기 전용 로컬 DB 만 읽는다. Jira 를 호출하지 않는다 (AI_GUARDRAILS 8.6)
   'list_meeting_action_items',
   // 회의 기록 검색·원문 도구는 읽기 전용 로컬 DB 의 전사·요약만 읽는다. 오디오는 읽지 않는다.
@@ -380,7 +384,7 @@ const getMemo = tool(
     }
   )
 
-  // ── 외부 지식 도구 (Notion / Bitbucket / 웹 링크) — docs/AI_GUARDRAILS.md 8절 ──
+  // ── 외부 지식 도구 (Notion / Bitbucket / 웹 링크, Jira 는 ai-jira-tools.ts) — docs/AI_GUARDRAILS.md 8절 ──
   // 모두 읽기 전용(GET/검색)이며, 반환 내용은 신뢰할 수 없는 데이터로 취급된다
   // (시스템 프롬프트의 인젝션 방어 규칙 적용 대상).
 
@@ -475,6 +479,7 @@ const getMemo = tool(
   const writeTools = await buildWriteTools()
   const assistantTools = buildAssistantTools(tool)
   const meetingTools = buildMeetingTools(tool)
+  const jiraTools = buildJiraTools(tool)
 
   return createSdkMcpServer({
     name: 'linkwork',
@@ -491,6 +496,7 @@ const getMemo = tool(
       getReleaseNote,
       getNotionPageTool,
       readBitbucketTool,
+      ...jiraTools,
       fetchUrlTool,
       ...writeTools
     ]

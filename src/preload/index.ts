@@ -87,6 +87,7 @@ const api = {
       attachments?: { name: string; type: string; bytes: ArrayBuffer }[]
     ) => ipcRenderer.invoke('ai:send', chatId, text, attachments),
     cancel: (chatId: number) => ipcRenderer.invoke('ai:cancel', chatId),
+    summarizeMessage: (messageId: number) => ipcRenderer.invoke('ai:summarizeMessage', messageId),
     progress: (chatId: number) => ipcRenderer.invoke('ai:progress', chatId),
     status: () => ipcRenderer.invoke('ai:status'),
     notionStatus: () => ipcRenderer.invoke('ai:notionStatus'),

@@ -365,8 +365,10 @@ app_settings 키:
   - `401` → 토큰이 만료됐거나 유효하지 않음, 재등록 안내
   - `403` → 해당 Jira 프로젝트 접근 권한 없음
   - `404` → 프로젝트/버전을 찾을 수 없음 (Jira에서 삭제됐을 수 있음)
+    - 예외: AI 티켓 상세(`getJiraIssueDetail`)의 404 는 "티켓을 찾을 수 없거나 볼 권한이 없음"으로 바꾼다
   - `410` → 제거된 엔드포인트 호출 (코드 버그 — 발생 시 즉시 드러나야 함)
   - `429` → `Retry-After` 존중 백오프 후 재시도 (최대 4회)
+- AI 대화의 Jira 조회 도구(`get_jira_issue`·`search_jira_issues`)도 이 파일의 GET(`getJiraIssueDetail`·`searchJiraIssuesForAi`)을 쓴다. 규칙은 [AI_GUARDRAILS.md](AI_GUARDRAILS.md) §8.2 에 있다
 
 ---
 
