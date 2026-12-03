@@ -3,7 +3,7 @@ import type { RequestInboxSnapshot } from '../types'
 import { useTodoStore } from './todoStore'
 
 // 나에게 온 요청 스토어 (docs/ASSISTANT.md §11.6). 오늘 대시보드가 todayStore 를 통해 불러온다.
-// 할 일로 바꾸기·처리함은 낙관적으로 행을 지우고, 실패하면 저장본을 다시 읽는다.
+// 할 일로 바꾸기·숨기기는 낙관적으로 행을 지우고, 실패하면 저장본을 다시 읽는다.
 
 export interface InboxStore {
   snapshot: RequestInboxSnapshot | null
@@ -109,7 +109,7 @@ export const useInboxStore = create<InboxStore>((set, get) => {
         removeItem(id)
         return true
       } catch (e) {
-        set({ error: errorText(e, '처리하지 못했어요') })
+        set({ error: errorText(e, '숨기지 못했어요') })
         return false
       } finally {
         setBusy(id, false)

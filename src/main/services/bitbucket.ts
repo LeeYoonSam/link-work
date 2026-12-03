@@ -466,13 +466,13 @@ export async function readBitbucketSource(url: string): Promise<BitbucketSourceR
 //
 // Bitbucket Cloud 에는 "내가 리뷰어인 PR 전체" API 가 없다(작성자 기준 API 만 있다).
 // 그래서 워크스페이스에서 최근 갱신된 저장소 REVIEW_REPO_LIMIT 개를 골라, 저장소마다 열린 PR 중
-// 나를 리뷰어로 둔 것을 BBQL(q=)로 찾는다. 이미 승인했거나 변경 요청한 PR 은 처리한 것으로 보고 뺀다.
+// 나를 리뷰어로 둔 것을 BBQL(q=)로 찾는다. 내가 승인했는지는 PR 상세의 participants 로 본다.
 // 필요한 token 스코프: read:repository(저장소 목록), read:pullrequest(PR). 내 uuid 는 read:user 로 읽고,
 // 그 스코프가 없으면 호출자가 넘긴 Atlassian accountId(Jira 와 같은 값)로 찾는다.
 
 /** 리뷰 요청을 찾을 저장소 수(최근 갱신순) */
 export const REVIEW_REPO_LIMIT = 30
-/** 승인 여부를 확인할 PR 수 상한(이미 처리한 PR 은 세지 않는다) */
+/** 승인 여부를 확인할 PR 수 상한(이미 처리한 PR 은 세지 않는다). 열린 PR 과 목록에서 사라진 PR 을 따로 센다 */
 const REVIEW_DETAIL_LIMIT = 40
 /** 동시에 보내는 요청 수 */
 const REVIEW_CONCURRENCY = 5
@@ -522,6 +522,10 @@ export interface BitbucketReviewRequest {
   url: string
   /** PR 생성 시각 원본 ISO */
   createdOn: string
+  /** 내가 승인했는가. 변경 요청만 한 PR 은 false */
+  approved: boolean
+  /** 승인 시각 원본 ISO(participated_on). 승인하지 않았거나 모르면 null */
+  approvedOn: string | null
 }
 
 interface RawUser {
@@ -534,9 +538,16 @@ interface RawPullRequest {
   id?: unknown
   title?: unknown
   created_on?: unknown
+  state?: unknown
+  reviewers?: Array<RawUser | null> | null
   author?: RawUser | null
   links?: { html?: { href?: unknown } | null } | null
-  participants?: Array<{ user?: RawUser | null; approved?: unknown; state?: unknown } | null> | null
+  participants?: Array<{
+    user?: RawUser | null
+    approved?: unknown
+    state?: unknown
+    participated_on?: unknown
+  } | null> | null
 }
 
 /** 나를 찾는 BBQL 조건. uuid 를 먼저 쓰고, 없으면 accountId 를 쓴다 */
@@ -548,18 +559,21 @@ export function reviewerQuery(me: { uuid: string | null; accountId: string | nul
   return null
 }
 
-/** PR 상세의 참여자 중 내가 이미 승인했거나 변경 요청했는가 */
-export function reviewHandledByMe(
+function isMe(user: RawUser | null | undefined, me: { uuid: string | null; accountId: string | null }): boolean {
+  if (!user) return false
+  return (me.uuid !== null && user.uuid === me.uuid) || (me.accountId !== null && user.account_id === me.accountId)
+}
+
+/** PR 상세의 참여자 중 내가 승인했는가. 댓글·변경 요청은 승인이 아니다 */
+export function myApproval(
   pr: unknown,
   me: { uuid: string | null; accountId: string | null }
-): boolean {
+): { approved: boolean; approvedOn: string | null } {
   const parts = (pr as RawPullRequest)?.participants ?? []
-  return parts.some((p) => {
-    if (!p?.user) return false
-    const mine =
-      (me.uuid !== null && p.user.uuid === me.uuid) || (me.accountId !== null && p.user.account_id === me.accountId)
-    return mine && (p.approved === true || p.state === 'approved' || p.state === 'changes_requested')
-  })
+  const mineApproved = parts.find((p) => isMe(p?.user, me) && (p?.approved === true || p?.state === 'approved'))
+  if (!mineApproved) return { approved: false, approvedOn: null }
+  const on = mineApproved.participated_on
+  return { approved: true, approvedOn: typeof on === 'string' ? on : null }
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -592,11 +606,14 @@ async function whoAmI(auth: string, fallbackAccountId: string | null): Promise<{
 /**
  * 워크스페이스의 최근 저장소에서 나에게 리뷰를 요청한 열린 PR.
  * complete 는 모든 저장소 조회가 온전했는지다(하나라도 실패하거나 잘리면 false — 호출자가 사라진 요청을 지우지 않는다).
- * isHandled 가 true 인 PR(이미 할 일로 바꾸거나 처리함)은 승인 여부 상세 GET 을 건너뛰고 그대로 돌려준다.
+ * isHandled 가 true 인 PR(이미 할 일로 바꾸거나 숨김)은 승인 여부 상세 GET 을 건너뛰고 그대로 돌려준다.
+ * pending 은 전에 승인 전으로 저장한 PR 이다. 이번 목록에 없으면(머지, 저장소가 최근 30개 밖) 상세를 읽어,
+ * 내가 승인했거나 아직 열려 있고 내가 리뷰어인 것만 돌려준다. 나머지는 사라진 것으로 본다.
  */
 export async function listReviewRequests(
   fallbackAccountId: string | null,
-  isHandled: (workspace: string, repo: string, id: number) => boolean = () => false
+  isHandled: (workspace: string, repo: string, id: number) => boolean = () => false,
+  pending: { workspace: string; repo: string; id: number }[] = []
 ): Promise<{ requests: BitbucketReviewRequest[]; complete: boolean }> {
   const auth = getStoredAuth()
   const workspace = getBitbucketWorkspace()
@@ -658,32 +675,50 @@ export async function listReviewRequests(
     throw firstError instanceof Error ? firstError : new Error('Bitbucket PR 을 읽지 못했습니다.')
   }
 
-  const candidates = listed.flat()
+  const open = listed.flat()
+  const gone = pending
+    .filter((p) => p.workspace === workspace && !open.some((o) => o.repo === p.repo && o.pr.id === p.id))
+    .map((p) => ({ repo: p.repo, pr: { id: p.id } as RawPullRequest, gone: true }))
+  const candidates = [...open.map((o) => ({ ...o, gone: false })), ...gone]
   let complete = failures === 0 && !morePages
   let detailCalls = 0
-  const checked = await mapLimit(candidates, REVIEW_CONCURRENCY, async ({ repo, pr }) => {
-    const id = typeof pr.id === 'number' ? pr.id : null
-    const href = pr.links?.html?.href
-    if (id === null || typeof href !== 'string' || !href.startsWith('https://bitbucket.org/')) return null
-    const handled = isHandled(workspace, repo, id)
-    if (!handled && detailCalls >= REVIEW_DETAIL_LIMIT) {
+  let goneCalls = 0
+  const checked = await mapLimit(candidates, REVIEW_CONCURRENCY, async ({ repo, pr: listedPr, gone: isGone }) => {
+    const id = typeof listedPr.id === 'number' ? listedPr.id : null
+    if (id === null) return null
+    let pr = listedPr
+    let approval: { approved: boolean; approvedOn: string | null } = { approved: false, approvedOn: null }
+    const handled = !isGone && isHandled(workspace, repo, id)
+    // 상한을 넘은 사라진 PR 은 확인하지 않고 지우게 둔다. 미완료로 두면 다음에도 같은 자리에서 막혀 정리가 멈춘다
+    if (isGone && goneCalls >= REVIEW_DETAIL_LIMIT) return null
+    if (!isGone && !handled && detailCalls >= REVIEW_DETAIL_LIMIT) {
       complete = false
       return null
     }
     if (!handled) {
-      detailCalls += 1
+      if (isGone) goneCalls += 1
+      else detailCalls += 1
       try {
         const detail = await getJson<RawPullRequest>(
           `${API_BASE}/repositories/${ws}/${encodeURIComponent(repo)}/pullrequests/${id}`,
           auth
         )
-        if (reviewHandledByMe(detail, me)) return null
-      } catch {
+        approval = myApproval(detail, me)
+        if (isGone) {
+          const waiting = detail.state === 'OPEN' && (detail.reviewers ?? []).some((r) => isMe(r, me))
+          if (!approval.approved && !waiting) return null
+          pr = detail
+        }
+      } catch (err) {
+        // 지워졌거나 더는 볼 수 없는 PR·저장소다. 저장된 행도 지우게 둔다
+        if (isGone && err instanceof BitbucketHttpError && (err.status === 404 || err.status === 403)) return null
         // 상세를 못 읽으면 이번에는 넣지 않는다. 이미 있던 행이 지워지지 않게 미완료로 둔다
         complete = false
         return null
       }
     }
+    const href = pr.links?.html?.href
+    if (typeof href !== 'string' || !href.startsWith('https://bitbucket.org/')) return null
     const request: BitbucketReviewRequest = {
       workspace,
       repo,
@@ -691,7 +726,8 @@ export async function listReviewRequests(
       title: typeof pr.title === 'string' ? pr.title : '',
       authorName: typeof pr.author?.display_name === 'string' ? pr.author.display_name : null,
       url: href,
-      createdOn: typeof pr.created_on === 'string' ? pr.created_on : ''
+      createdOn: typeof pr.created_on === 'string' ? pr.created_on : '',
+      ...approval
     }
     return request
   })

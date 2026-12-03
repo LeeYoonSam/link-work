@@ -12,17 +12,19 @@ import { getBitbucketWorkspace, isBitbucketConnected, listReviewRequests } from 
 import {
   getRequest,
   listOpenRequests,
+  listPendingReviewIds,
   markRequest,
   mergeFetchedRequests,
   pruneHandledRequests,
   type FetchedRequest,
   type RequestInboxItem,
-  type RequestSource
+  type RequestSource,
+  type RequestStatus
 } from './request-inbox-store'
 
 // 나에게 온 요청 모아보기 (docs/ASSISTANT.md §11.6).
 // Jira(다른 사람이 한 할당·나를 멘션한 댓글)와 Bitbucket(나에게 온 리뷰 요청)을 읽어 request_inbox 에 모은다.
-// 원본은 읽기만 한다. 할 일로 바꾸기·처리함은 로컬 DB 만 바꾼다.
+// 원본은 읽기만 한다. 할 일로 바꾸기·숨기기는 로컬 DB 만 바꾼다.
 
 /**
  * 자동 동기화 최소 간격. 화면 진입·창 focus 마다 원본을 부르지 않게 한다.
@@ -101,6 +103,12 @@ export function cachedRequestInbox(): RequestInboxSnapshot {
   return { items: listOpenRequests(getDatabase(), activeSources(conn)), ...conn, syncedAt }
 }
 
+/** Jira 상태 분류 → 요청 상태. 이름(닫힘·리뷰중 등)은 워크플로마다 달라 분류만 본다 */
+function jiraStatus(category: 'new' | 'indeterminate' | 'done'): RequestStatus {
+  if (category === 'done') return 'done'
+  return category === 'indeterminate' ? 'doing' : 'todo'
+}
+
 async function fetchJira(accountId: string | null): Promise<{ fetched: FetchedRequest[]; complete: boolean }> {
   const [assigned, mentions] = await Promise.all([
     listAssignedRequests(),
@@ -119,7 +127,9 @@ async function fetchJira(accountId: string | null): Promise<{ fetched: FetchedRe
       actor: a.reporterName,
       excerpt: null,
       url,
-      requestedAt: null
+      requestedAt: null,
+      status: jiraStatus(a.statusCategory),
+      doneAt: null
     })
   }
   for (const m of mentions.mentions) {
@@ -134,7 +144,9 @@ async function fetchJira(accountId: string | null): Promise<{ fetched: FetchedRe
       actor: m.authorName,
       excerpt: m.excerpt,
       url: `${base}?focusedCommentId=${encodeURIComponent(m.commentId)}`,
-      requestedAt: toUtcIso(m.created)
+      requestedAt: toUtcIso(m.created),
+      status: jiraStatus(m.statusCategory),
+      doneAt: null
     })
   }
   return { fetched, complete: !assigned.truncated && !mentions.truncated && accountId !== null }
@@ -142,12 +154,15 @@ async function fetchJira(accountId: string | null): Promise<{ fetched: FetchedRe
 
 async function fetchBitbucket(
   fallbackAccountId: string | null,
-  isHandled: (id: string) => boolean
+  isHandled: (id: string) => boolean,
+  pendingIds: string[]
 ): Promise<{ fetched: FetchedRequest[]; complete: boolean }> {
   // read:user 스코프가 없으면 Atlassian accountId(Jira 와 같은 값)로 리뷰어를 찾는다.
   // 이미 처리한 PR 은 승인 여부(상세 GET)를 다시 보지 않는다
-  const { requests, complete } = await listReviewRequests(fallbackAccountId, (ws, repo, n) =>
-    isHandled(reviewId(ws, repo, n))
+  const { requests, complete } = await listReviewRequests(
+    fallbackAccountId,
+    (ws, repo, n) => isHandled(reviewId(ws, repo, n)),
+    pendingIds.flatMap((id) => parseReviewId(id) ?? [])
   )
   const fetched: FetchedRequest[] = requests.map((r) => ({
     id: reviewId(r.workspace, r.repo, r.id),
@@ -158,13 +173,21 @@ async function fetchBitbucket(
     actor: r.authorName,
     excerpt: null,
     url: r.url,
-    requestedAt: toUtcIso(r.createdOn)
+    requestedAt: toUtcIso(r.createdOn),
+    status: r.approved ? 'done' : 'todo',
+    doneAt: r.approved ? toUtcIso(r.approvedOn) : null
   }))
   return { fetched, complete }
 }
 
 function reviewId(workspace: string, repo: string, n: number): string {
   return `bitbucket:review:${workspace}/${repo}#${n}`
+}
+
+/** reviewId 의 반대. 형식이 다르면 null */
+function parseReviewId(id: string): { workspace: string; repo: string; id: number } | null {
+  const m = /^bitbucket:review:([^/]+)\/([^#]+)#(\d+)$/.exec(id)
+  return m ? { workspace: m[1], repo: m[2], id: Number(m[3]) } : null
 }
 
 async function runSync(): Promise<RequestInboxSnapshot> {
@@ -197,8 +220,8 @@ async function runSync(): Promise<RequestInboxSnapshot> {
         const r = getRequest(db, id)
         return r !== null && r.state !== 'open'
       }
-      const { fetched, complete } = await fetchBitbucket(accountId, isHandled)
-      mergeFetchedRequests(db, 'bitbucket', fetched, complete, nowIso)
+      const { fetched, complete } = await fetchBitbucket(accountId, isHandled, listPendingReviewIds(db))
+      mergeFetchedRequests(db, 'bitbucket', fetched, complete, nowIso, `bitbucket:review:${getBitbucketWorkspace()}/`)
       if (complete) pruneHandledRequests(db, now, 'bitbucket')
       bitbucket = IDLE
     } catch (err) {
@@ -277,7 +300,7 @@ export function todoTitleFor(req: Pick<RequestInboxItem, 'kind' | 'ref' | 'title
   return `[${req.ref}] ${req.title}`
 }
 
-/** 처리함. 다시 보이지 않는다 */
+/** 숨기기. 다시 보이지 않는다 */
 export function dismissRequest(id: unknown): { success: true } | { success: false; error: string } {
   if (typeof id !== 'string' || id.length > 300) return { success: false, error: '잘못된 요청입니다.' }
   if (!markRequest(getDatabase(), id, 'dismissed', null)) {

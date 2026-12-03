@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { migrateRequestInboxStatus } from '../db/schema'
 import { memoryInboxDb } from './__fixtures__/inbox/inbox-db'
 import {
   getRequest,
   listOpenRequests,
+  listPendingReviewIds,
   markRequest,
   mergeFetchedRequests,
   pruneHandledRequests,
@@ -20,6 +22,8 @@ function req(id: string, over: Partial<FetchedRequest> = {}): FetchedRequest {
     excerpt: null,
     url: `https://acme.atlassian.net/browse/${id}`,
     requestedAt: null,
+    status: 'todo',
+    doneAt: null,
     ...over
   }
 }
@@ -60,6 +64,41 @@ describe('request-inbox-store', () => {
     mergeFetchedRequests(db, 'jira', [req('a')], true, T2)
     expect(listOpenRequests(db).map((r) => r.id).sort()).toEqual(['a', 'pr'])
     expect(getRequest(db, 'c')?.state).toBe('dismissed')
+  })
+
+  it('원본 상태는 조회할 때마다 덮는다', () => {
+    const db = memoryInboxDb()
+    for (const status of ['todo', 'doing', 'done', 'todo'] as const) {
+      mergeFetchedRequests(db, 'jira', [req('a', { status })], true, T1)
+      expect(getRequest(db, 'a')).toMatchObject({ state: 'open', status })
+    }
+  })
+
+  it('승인한 리뷰는 조회에서 빠져도 승인 뒤 7일 동안 남긴다. 승인 전 리뷰와 상태를 모르는 옛 행은 바로 지운다', () => {
+    const db = memoryInboxDb()
+    const pr = (id: string, over: Partial<FetchedRequest> = {}): FetchedRequest =>
+      req(id, { source: 'bitbucket', kind: 'review', ...over })
+    mergeFetchedRequests(db, 'bitbucket', [pr('ok', { status: 'done' }), pr('wait'), pr('legacy')], true, T1)
+    db.exec("UPDATE request_inbox SET status = NULL WHERE id = 'legacy'")
+    expect(listPendingReviewIds(db).sort()).toEqual(['legacy', 'wait'])
+    // 승인 시각을 모르면 done 을 처음 본 시각을 지킨다
+    mergeFetchedRequests(db, 'bitbucket', [pr('ok', { status: 'done' }), pr('wait'), pr('legacy')], true, T2)
+    db.exec("UPDATE request_inbox SET status = NULL WHERE id = 'legacy'")
+    expect(db.prepare("SELECT done_at FROM request_inbox WHERE id = 'ok'").get()).toEqual({ done_at: T1 })
+    mergeFetchedRequests(db, 'bitbucket', [], true, '2026-12-04T01:00:00.000Z')
+    expect(listOpenRequests(db).map((r) => r.id)).toEqual(['ok'])
+    mergeFetchedRequests(db, 'bitbucket', [], true, '2026-12-04T01:00:01.000Z')
+    expect(listOpenRequests(db)).toEqual([])
+  })
+
+  it('상태 컬럼이 없던 DB 에 컬럼을 더하고 기존 행을 보존한다(두 번 불러도 같다)', () => {
+    const db = memoryInboxDb()
+    mergeFetchedRequests(db, 'jira', [req('a')], true, T1)
+    db.exec('ALTER TABLE request_inbox DROP COLUMN status')
+    db.exec('ALTER TABLE request_inbox DROP COLUMN done_at')
+    migrateRequestInboxStatus(db)
+    migrateRequestInboxStatus(db)
+    expect(getRequest(db, 'a')).toMatchObject({ state: 'open', status: null })
   })
 
   it('다른 원본의 행은 이 원본의 결과로 넣지 않는다', () => {

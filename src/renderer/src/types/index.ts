@@ -1074,6 +1074,8 @@ export interface JiraEpicAiSummary {
 
 export type RequestSource = 'jira' | 'bitbucket'
 export type RequestKind = 'assigned' | 'mention' | 'review'
+/** 원본 상태. Jira 는 상태 분류, 리뷰는 내 승인 여부(todo·done) */
+export type RequestStatus = 'todo' | 'doing' | 'done'
 
 export interface RequestInboxItem {
   id: string
@@ -1089,6 +1091,8 @@ export interface RequestInboxItem {
   requestedAt: string | null
   /** 처음 본 시각(UTC ISO) */
   firstSeenAt: string
+  /** 아직 다시 조회하지 않은 옛 행은 null */
+  status: RequestStatus | null
 }
 
 export interface InboxSourceStatus {
@@ -1112,7 +1116,7 @@ export interface InboxAPI {
   sync: (force?: boolean) => Promise<InboxResult<{ snapshot: RequestInboxSnapshot }>>
   /** 할 일로 바꾼다. dueDate 'YYYY-MM-DD' 또는 null */
   toTodo: (id: string, dueDate: string | null) => Promise<InboxResult<{ todoId: number }>>
-  /** 처리함. 다시 보이지 않는다 */
+  /** 숨기기. 다시 보이지 않는다 */
   dismiss: (id: string) => Promise<InboxResult<object>>
   /** 원본(Jira·Bitbucket)을 브라우저로 연다 */
   open: (id: string) => Promise<InboxResult<object>>

@@ -981,7 +981,7 @@ const MENTION_EXCERPT_CHARS = 120
 // accountId 는 JQL 따옴표 안에 들어간다. 따옴표·공백을 막는다
 const ACCOUNT_ID_RE = /^[A-Za-z0-9:_-]{1,128}$/
 
-/** 다른 사람이 최근 나에게 할당한 미완료 이슈 */
+/** 다른 사람이 최근 나에게 할당한 이슈(완료한 것도 든다) */
 export interface JiraAssignedRequest {
   key: string
   summary: string
@@ -989,25 +989,28 @@ export interface JiraAssignedRequest {
   reporterName: string | null
   /** Jira updated 원본 ISO */
   updated: string
+  statusCategory: JiraStatusCategory
 }
 
 /**
- * 최근 REQUEST_WINDOW_DAYS 일 안에 나에게 할당됐거나(남이 할당), 그 안에 만들어지며 나를 담당자로 둔 미완료 이슈.
+ * 최근 REQUEST_WINDOW_DAYS 일 안에 나에게 할당됐거나(남이 할당), 그 안에 만들어지며 나를 담당자로 둔 이슈.
+ * 완료한 이슈도 기간 안이면 '해결됨' 으로 보이려고 함께 받는다.
  * 기간 안에 스스로 담당자를 바꾼 것(BY currentUser())과 내가 만든 이슈는 요청이 아니라 두 갈래 모두에서 뺀다.
  */
 export async function listAssignedRequests(): Promise<{ issues: JiraAssignedRequest[]; truncated: boolean }> {
   const d = REQUEST_WINDOW_DAYS
   const jql =
-    `assignee = currentUser() AND statusCategory != Done AND reporter != currentUser()` +
+    `assignee = currentUser() AND reporter != currentUser()` +
     ` AND NOT assignee CHANGED TO currentUser() BY currentUser() AFTER -${d}d` +
     ` AND (assignee CHANGED TO currentUser() AFTER -${d}d OR created >= -${d}d) ORDER BY updated DESC`
-  return searchJql<RawRequestIssue, JiraAssignedRequest>(jql, 'summary,reporter,updated', MAX_REQUEST_ISSUES, (raw) =>
+  return searchJql<RawRequestIssue, JiraAssignedRequest>(jql, 'summary,reporter,updated,status', MAX_REQUEST_ISSUES, (raw) =>
     raw.key
       ? {
           key: raw.key,
           summary: raw.fields?.summary ?? '',
           reporterName: raw.fields?.reporter?.displayName || null,
-          updated: raw.fields?.updated ?? ''
+          updated: raw.fields?.updated ?? '',
+          statusCategory: toStatusCategory(raw.fields?.status?.statusCategory?.key)
         }
       : null
   )
@@ -1022,6 +1025,8 @@ export interface JiraMentionRequest {
   /** 댓글 작성 원본 ISO */
   created: string
   excerpt: string | null
+  /** 댓글이 달린 이슈의 상태 분류 */
+  statusCategory: JiraStatusCategory
 }
 
 interface RawComment {
@@ -1037,6 +1042,7 @@ interface RawRequestIssue {
     summary?: string
     reporter?: { displayName?: string } | null
     updated?: string
+    status?: { statusCategory?: { key?: string } | null } | null
     comment?: { comments?: Array<RawComment | null> | null } | null
   }
 }
@@ -1072,7 +1078,8 @@ export function pickMentionComment(raw: unknown, myAccountId: string, sinceMs: n
     commentId: String(best.c.id),
     authorName: best.c.author?.displayName || null,
     created: best.c.created ?? '',
-    excerpt: text ? text.slice(0, MENTION_EXCERPT_CHARS) : null
+    excerpt: text ? text.slice(0, MENTION_EXCERPT_CHARS) : null,
+    statusCategory: toStatusCategory(issue.fields?.status?.statusCategory?.key)
   }
 }
 
@@ -1090,7 +1097,7 @@ export async function listMentionRequests(
   const jql = `comment ~ "${myAccountId}" AND updated >= -${REQUEST_WINDOW_DAYS}d ORDER BY updated DESC`
   const { issues, truncated } = await searchJql<RawRequestIssue, JiraMentionRequest>(
     jql,
-    'summary,comment',
+    'summary,comment,status',
     MAX_REQUEST_ISSUES,
     (raw) => pickMentionComment(raw, myAccountId, sinceMs)
   )

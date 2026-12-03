@@ -11,7 +11,7 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 
-const { default: RequestInboxCard, INBOX_VISIBLE, inboxVisible, relativeTime, sourceNotes } = await import(
+const { default: RequestInboxCard, INBOX_VISIBLE, inboxVisible, relativeTime, sourceNotes, statusLabel } = await import(
   './RequestInboxCard'
 )
 const { click, findButton } = await import('./testTree')
@@ -29,6 +29,7 @@ const item = (id: string, over: Partial<RequestInboxItem> = {}): RequestInboxIte
   url: `https://acme.atlassian.net/browse/${id}`,
   requestedAt: null,
   firstSeenAt: '2026-11-27T05:00:00.000Z',
+  status: 'todo',
   ...over
 })
 
@@ -61,7 +62,7 @@ describe('RequestInboxCard', () => {
     expect(html).toContain('을 · 3시간 전')
   })
 
-  it('[할 일로]·[처리함]·출처 버튼이 그 요청 id 로 부른다', () => {
+  it('[할 일로]·[숨기기]·출처 버튼이 그 요청 id 로 부른다', () => {
     const onToTodo = vi.fn()
     const onDismiss = vi.fn()
     const onOpen = vi.fn()
@@ -76,11 +77,43 @@ describe('RequestInboxCard', () => {
       onOpenSettings: noop
     })
     click(findButton(tree, '할 일로'))
-    click(findButton(tree, '처리함'))
+    click(findButton(tree, '숨기기'))
     click(findButton(tree, 'ICA-1'))
     expect(onToTodo).toHaveBeenCalledWith('ICA-1')
     expect(onDismiss).toHaveBeenCalledWith('ICA-1')
     expect(onOpen).toHaveBeenCalledWith('ICA-1')
+  })
+
+  it('상태 글자: 티켓은 할 일·처리중·해결됨, 리뷰는 할 일·처리함, 모르면 없음', () => {
+    expect(statusLabel({ kind: 'assigned', status: 'todo' })).toBe('할 일')
+    expect(statusLabel({ kind: 'assigned', status: 'doing' })).toBe('처리중')
+    expect(statusLabel({ kind: 'assigned', status: 'done' })).toBe('해결됨')
+    expect(statusLabel({ kind: 'review', status: 'todo' })).toBe('할 일')
+    expect(statusLabel({ kind: 'review', status: 'done' })).toBe('처리함')
+    expect(statusLabel({ kind: 'assigned', status: null })).toBeNull()
+  })
+
+  it('끝난 요청은 아래로 모으고 건수에서 빼며 [할 일로] 를 두지 않는다. 해결된 티켓의 멘션은 남은 요청이다', () => {
+    const html = renderToStaticMarkup(
+      <RequestInboxCard
+        snapshot={snap({
+          items: [
+            item('PR-9', { kind: 'review', source: 'bitbucket', status: 'done' }),
+            item('ICA-8', { status: 'done' }),
+            item('ICA-7', { kind: 'mention', status: 'done' }),
+            item('ICA-6', { status: 'doing' })
+          ]
+        })}
+        now={NOW}
+        busyIds={[]}
+        error={null}
+        {...handlers}
+      />
+    )
+    expect([...html.matchAll(/data-request="([^"]+)"/g)].map((m) => m[1])).toEqual(['ICA-7', 'ICA-6', 'PR-9', 'ICA-8'])
+    expect(html.match(/할 일로/g)).toHaveLength(2)
+    expect(html.match(/숨기기/g)).toHaveLength(4)
+    expect(html).toMatch(/나에게 온 요청<span[^>]*>2<\/span>/)
   })
 
   it('처리 중인 요청의 버튼은 잠근다', () => {

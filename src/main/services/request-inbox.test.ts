@@ -25,8 +25,8 @@ const bb = { connected: true, workspace: 'ws' as string | null, reviews: vi.fn()
 vi.mock('./bitbucket', () => ({
   isBitbucketConnected: () => bb.connected,
   getBitbucketWorkspace: () => bb.workspace,
-  listReviewRequests: (fallback: string | null, isHandled: (ws: string, repo: string, id: number) => boolean) =>
-    bb.reviews(fallback, isHandled)
+  listReviewRequests: (fallback: string | null, isHandled: unknown, pending: unknown) =>
+    bb.reviews(fallback, isHandled, pending)
 }))
 
 import {
@@ -55,18 +55,18 @@ beforeEach(() => {
   bb.workspace = 'ws'
   jira.myId.mockReset().mockResolvedValue('acc-me')
   jira.assigned.mockReset().mockResolvedValue({
-    issues: [{ key: 'ICA-1', summary: 'QA', reporterName: '김명환', updated: '2026-11-27T12:00:00.000+0900' }],
+    issues: [{ key: 'ICA-1', summary: 'QA', reporterName: '김명환', updated: '2026-11-27T12:00:00.000+0900', statusCategory: 'indeterminate' }],
     truncated: false
   })
   jira.mentions.mockReset().mockResolvedValue({
     mentions: [
-      { key: 'ICA-2', summary: '스킴', commentId: '55', authorName: '을', created: '2026-11-26T10:00:00.000+0900', excerpt: '@나 확인' }
+      { key: 'ICA-2', summary: '스킴', commentId: '55', authorName: '을', created: '2026-11-26T10:00:00.000+0900', excerpt: '@나 확인', statusCategory: 'done' }
     ],
     truncated: false
   })
   bb.reviews.mockReset().mockResolvedValue({
     requests: [
-      { workspace: 'ws', repo: 'app', id: 3, title: '로그인', authorName: '갑', url: 'https://bitbucket.org/ws/app/pull-requests/3', createdOn: '2026-11-25T00:00:00+00:00' }
+      { workspace: 'ws', repo: 'app', id: 3, title: '로그인', authorName: '갑', url: 'https://bitbucket.org/ws/app/pull-requests/3', createdOn: '2026-11-25T00:00:00+00:00', approved: false, approvedOn: null }
     ],
     complete: true
   })
@@ -92,7 +92,47 @@ describe('syncRequestInbox', () => {
     })
     expect(byId['bitbucket:review:ws/app#3']).toMatchObject({ ref: 'app #3', title: '로그인', actor: '갑' })
     // Bitbucket 은 Jira accountId 를 대신 쓸 수 있게 받는다
-    expect(bb.reviews).toHaveBeenCalledWith('acc-me', expect.any(Function))
+    expect(bb.reviews).toHaveBeenCalledWith('acc-me', expect.any(Function), [])
+    expect(byId['jira:assigned:ICA-1'].status).toBe('doing')
+    expect(byId['jira:mention:ICA-2:55'].status).toBe('done')
+    expect(byId['bitbucket:review:ws/app#3'].status).toBe('todo')
+  })
+
+  it('승인 전 리뷰를 다음 조회에 넘기고, 승인했으면 처리함(done)으로 보인다. 7일 넘은 승인은 보이지 않는다', async () => {
+    await syncRequestInbox(true, tick())
+    const pr = { workspace: 'ws', repo: 'app', id: 3, title: '로그인', authorName: '갑', url: 'https://bitbucket.org/ws/app/pull-requests/3', createdOn: '', approved: true }
+    const daysAgo = (n: number): string => new Date(Date.now() - n * 86_400_000).toISOString()
+    bb.reviews.mockResolvedValueOnce({ requests: [{ ...pr, approvedOn: daysAgo(1) }], complete: true })
+    const snap = await syncRequestInbox(true, tick())
+    expect(bb.reviews.mock.calls.at(-1)![2]).toEqual([{ workspace: 'ws', repo: 'app', id: 3 }])
+    expect(snap.items.find((i) => i.kind === 'review')?.status).toBe('done')
+    // 조회가 미완료여도 오래된 승인은 사라진다
+    bb.reviews.mockResolvedValueOnce({ requests: [{ ...pr, approvedOn: daysAgo(8) }, { ...pr, id: 4, approvedOn: daysAgo(8) }], complete: false })
+    const later = await syncRequestInbox(true, tick())
+    expect(later.items.filter((i) => i.kind === 'review')).toEqual([])
+  })
+
+  it('승인 전으로 저장한 PR 이 8일 전 승인으로 잡히면 조회가 미완료여도 할 일로 남지 않는다', async () => {
+    await syncRequestInbox(true, tick())
+    const approvedOn = new Date(Date.now() - 8 * 86_400_000).toISOString()
+    bb.reviews.mockResolvedValueOnce({
+      requests: [{ workspace: 'ws', repo: 'app', id: 3, title: '로그인', authorName: null, url: 'https://bitbucket.org/ws/app/pull-requests/3', createdOn: '', approved: true, approvedOn }],
+      complete: false
+    })
+    expect((await syncRequestInbox(true, tick())).items.filter((i) => i.kind === 'review')).toEqual([])
+  })
+
+  it('워크스페이스를 바꾸면 옛 워크스페이스의 승인한 리뷰를 남기지 않는다', async () => {
+    const approvedOn = new Date().toISOString()
+    bb.reviews.mockResolvedValueOnce({
+      requests: [{ workspace: 'ws', repo: 'app', id: 3, title: '로그인', authorName: null, url: 'https://bitbucket.org/ws/app/pull-requests/3', createdOn: '', approved: true, approvedOn }],
+      complete: true
+    })
+    await syncRequestInbox(true, tick())
+    bb.reviews.mockResolvedValue({ requests: [], complete: true })
+    expect((await syncRequestInbox(true, tick())).items.filter((i) => i.kind === 'review')).toHaveLength(1)
+    bb.workspace = 'ws2'
+    expect((await syncRequestInbox(true, tick())).items.filter((i) => i.kind === 'review')).toEqual([])
   })
 
   it('한 원본이 실패해도 다른 원본은 반영하고, 실패한 원본의 기존 요청은 지우지 않는다', async () => {
@@ -142,7 +182,7 @@ describe('syncRequestInbox', () => {
     jira.myId.mockResolvedValue('acc-new')
     await syncRequestInbox(true, 2_000_000)
     expect(jira.mentions).toHaveBeenLastCalledWith('acc-new')
-    expect(bb.reviews).toHaveBeenLastCalledWith('acc-new', expect.any(Function))
+    expect(bb.reviews).toHaveBeenLastCalledWith('acc-new', expect.any(Function), expect.any(Array))
   })
 
   it('연결을 끊은 원본의 저장 행은 보이지 않는다', async () => {

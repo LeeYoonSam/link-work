@@ -51,7 +51,8 @@ export const JIRA_BOARD_SCHEMA = `
  * 나에게 온 요청(services/request-inbox-store.ts, docs/ASSISTANT.md §11.6). Jira 할당·멘션 댓글과
  * Bitbucket 리뷰 요청을 한 행씩 둔다. 사용자 처리 상태(state)를 들고 있어 백업 work 그룹이다.
  * - id: 'jira:assigned:<키>' · 'jira:mention:<키>:<댓글 id>' · 'bitbucket:review:<ws>/<repo>#<PR id>'
- * - state: open(보임) | todo(할 일로 바꿈, todo_id) | dismissed(처리함). open 이 아니면 다시 보이지 않는다
+ * - state: open(보임) | todo(할 일로 바꿈, todo_id) | dismissed(숨김). open 이 아니면 다시 보이지 않는다
+ * - status: 원본의 진행 상태 todo | doing | done. 조회할 때마다 덮는다. done_at 은 done 이 된 시각(리뷰는 승인 시각)
  * - requested_at·first_seen_at·last_seen_at: UTC ISO. last_seen_at 은 원본 조회에 마지막으로 잡힌 시각
  */
 export const REQUEST_INBOX_SCHEMA = `
@@ -68,9 +69,19 @@ export const REQUEST_INBOX_SCHEMA = `
     state         TEXT NOT NULL DEFAULT 'open',
     todo_id       INTEGER,
     first_seen_at TEXT NOT NULL,
-    last_seen_at  TEXT NOT NULL
+    last_seen_at  TEXT NOT NULL,
+    status        TEXT,
+    done_at       TEXT
   );
 `
+
+/** 원본 상태(status: todo·doing·done)와 완료 시각 컬럼이 없던 request_inbox 에 더한다 */
+export function migrateRequestInboxStatus(db: Database.Database): void {
+  const names = (db.prepare('PRAGMA table_info(request_inbox)').all() as { name: string }[]).map((c) => c.name)
+  if (names.length === 0) return
+  if (!names.includes('status')) db.exec('ALTER TABLE request_inbox ADD COLUMN status TEXT')
+  if (!names.includes('done_at')) db.exec('ALTER TABLE request_inbox ADD COLUMN done_at TEXT')
+}
 
 /**
  * 릴리스 노트에서 project_id를 걷어낸다.
@@ -518,6 +529,7 @@ export function applySchema(db: Database.Database): void {
   db.exec(JIRA_BOARD_SCHEMA)
   // 나에게 온 요청. 새 테이블만 만든다
   db.exec(REQUEST_INBOX_SCHEMA)
+  migrateRequestInboxStatus(db)
 
   // Migrations for existing databases
   const memoColumns = db.prepare("PRAGMA table_info(memos)").all() as { name: string }[]

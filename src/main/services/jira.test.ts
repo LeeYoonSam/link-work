@@ -948,7 +948,7 @@ describe('나에게 온 요청 (할당·멘션)', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
         issues: [
-          { key: 'ICA-1', fields: { summary: 'QA', reporter: { displayName: '김명환' }, updated: '2026-11-27T12:00:00.000+0900' } },
+          { key: 'ICA-1', fields: { summary: 'QA', reporter: { displayName: '김명환' }, updated: '2026-11-27T12:00:00.000+0900', status: { statusCategory: { key: 'done' } } } },
           { fields: { summary: '키 없음' } }
         ]
       })
@@ -956,14 +956,14 @@ describe('나에게 온 요청 (할당·멘션)', () => {
     const { issues, truncated } = await listAssignedRequests()
     const params = new URL(calledUrls()[0]).searchParams
     expect(params.get('jql')).toBe(
-      'assignee = currentUser() AND statusCategory != Done AND reporter != currentUser()' +
+      'assignee = currentUser() AND reporter != currentUser()' +
         ' AND NOT assignee CHANGED TO currentUser() BY currentUser() AFTER -7d' +
         ' AND (assignee CHANGED TO currentUser() AFTER -7d OR created >= -7d) ORDER BY updated DESC'
     )
-    expect(params.get('fields')).toBe('summary,reporter,updated')
+    expect(params.get('fields')).toBe('summary,reporter,updated,status')
     expect(truncated).toBe(false)
     expect(issues).toEqual([
-      { key: 'ICA-1', summary: 'QA', reporterName: '김명환', updated: '2026-11-27T12:00:00.000+0900' }
+      { key: 'ICA-1', summary: 'QA', reporterName: '김명환', updated: '2026-11-27T12:00:00.000+0900', statusCategory: 'done' }
     ])
   })
 
@@ -972,6 +972,7 @@ describe('나에게 온 요청 (할당·멘션)', () => {
       key: 'ICA-2',
       fields: {
         summary: '스킴',
+        status: { statusCategory: { key: 'indeterminate' } },
         comment: {
           comments: [
             { id: '1', author: { accountId: 'other', displayName: '갑' }, created: '2026-11-25T10:00:00.000+0900', body: mentionBody(ME) },
@@ -993,7 +994,8 @@ describe('나에게 온 요청 (할당·멘션)', () => {
       commentId: '2',
       authorName: '을',
       created: '2026-11-26T10:00:00.000+0900',
-      excerpt: '@나 이것 확인 부탁드려요'
+      excerpt: '@나 이것 확인 부탁드려요',
+      statusCategory: 'indeterminate'
     })
   })
 
@@ -1034,7 +1036,7 @@ describe('나에게 온 요청 (할당·멘션)', () => {
     const { mentions } = await listMentionRequests(ME, NOW)
     const params = new URL(calledUrls()[0]).searchParams
     expect(params.get('jql')).toBe(`comment ~ "${ME}" AND updated >= -7d ORDER BY updated DESC`)
-    expect(params.get('fields')).toBe('summary,comment')
+    expect(params.get('fields')).toBe('summary,comment,status')
     expect(mentions.map((m) => m.key)).toEqual(['ICA-2'])
   })
 

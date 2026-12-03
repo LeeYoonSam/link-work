@@ -39,8 +39,8 @@ import {
   BITBUCKET_NO_WORKSPACE_MESSAGE,
   getBitbucketWorkspace,
   listReviewRequests,
+  myApproval,
   reviewerQuery,
-  reviewHandledByMe,
   setBitbucketWorkspace
 } from './bitbucket'
 
@@ -376,12 +376,15 @@ describe('리뷰 요청 (나에게 온 요청)', () => {
     expect(reviewerQuery({ uuid: '{bad"}', accountId: 'a"b' })).toBeNull()
   })
 
-  it('내가 승인했거나 변경 요청한 PR 은 처리한 것으로 본다', () => {
+  it('내가 승인한 PR 만 승인으로 본다. 변경 요청·다른 사람의 승인은 아니다', () => {
     const pr = (p: unknown): unknown => ({ participants: [p] })
-    expect(reviewHandledByMe(pr({ user: { uuid: UUID }, approved: true }), me)).toBe(true)
-    expect(reviewHandledByMe(pr({ user: { account_id: 'acc-me' }, state: 'changes_requested' }), me)).toBe(true)
-    expect(reviewHandledByMe(pr({ user: { uuid: UUID }, approved: false, state: null }), me)).toBe(false)
-    expect(reviewHandledByMe(pr({ user: { uuid: '{other}' }, approved: true }), me)).toBe(false)
+    const no = { approved: false, approvedOn: null }
+    const on = '2026-11-26T03:00:00+00:00'
+    expect(myApproval(pr({ user: { uuid: UUID }, approved: true, participated_on: on }), me)).toEqual({ approved: true, approvedOn: on })
+    expect(myApproval(pr({ user: { account_id: 'acc-me' }, state: 'approved' }), me)).toEqual({ approved: true, approvedOn: null })
+    expect(myApproval(pr({ user: { account_id: 'acc-me' }, state: 'changes_requested' }), me)).toEqual(no)
+    expect(myApproval(pr({ user: { uuid: UUID }, approved: false, state: null }), me)).toEqual(no)
+    expect(myApproval(pr({ user: { uuid: '{other}' }, approved: true }), me)).toEqual(no)
   })
 
   it('워크스페이스가 없으면 네트워크 전에 알린다', async () => {
@@ -391,7 +394,7 @@ describe('리뷰 요청 (나에게 온 요청)', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('최근 저장소에서 나를 리뷰어로 둔 열린 PR 을 찾고, 이미 승인한 PR 은 뺀다', async () => {
+  it('최근 저장소에서 나를 리뷰어로 둔 열린 PR 을 찾고, 내가 승인했는지 함께 준다', async () => {
     connect()
     setBitbucketWorkspace('ws')
     installFetch((url) => {
@@ -423,7 +426,20 @@ describe('리뷰 요청 (나에게 온 요청)', () => {
         title: '로그인 수정',
         authorName: '갑',
         url: 'https://bitbucket.org/ws/app/pull-requests/1',
-        createdOn: '2026-11-26T01:00:00+00:00'
+        createdOn: '2026-11-26T01:00:00+00:00',
+        approved: false,
+        approvedOn: null
+      },
+      {
+        workspace: 'ws',
+        repo: 'app',
+        id: 2,
+        title: '승인함',
+        authorName: null,
+        url: 'https://bitbucket.org/ws/app/pull-requests/2',
+        createdOn: '2026-11-26T02:00:00+00:00',
+        approved: true,
+        approvedOn: null
       }
     ])
     const repoCall = calls().find((c) => new URL(c.url).pathname === '/2.0/repositories/ws')!
@@ -510,6 +526,70 @@ describe('리뷰 요청 (나에게 온 요청)', () => {
     expect(res.complete).toBe(true)
     expect(res.requests.map((r) => r.id)).toEqual([7])
     expect(calls().some((c) => new URL(c.url).pathname.endsWith('/pullrequests/7'))).toBe(false)
+  })
+
+  it('승인 전이던 PR 이 목록에서 사라지면 상세를 읽어 내가 승인한 것만 돌려준다', async () => {
+    connect()
+    setBitbucketWorkspace('ws')
+    const detail = (id: number, approved: boolean): unknown => ({
+      id,
+      title: `PR ${id}`,
+      links: { html: { href: `https://bitbucket.org/ws/app/pull-requests/${id}` } },
+      participants: [{ user: { uuid: UUID }, approved }]
+    })
+    installFetch((url) => {
+      const u = new URL(url)
+      if (u.pathname === '/2.0/user') return json({ uuid: UUID })
+      if (u.pathname === '/2.0/repositories/ws') return json({ values: [{ slug: 'app' }] })
+      if (u.pathname === '/2.0/repositories/ws/app/pullrequests') return json({ values: [] })
+      if (u.pathname.endsWith('/pullrequests/1')) return json(detail(1, true))
+      if (u.pathname.endsWith('/pullrequests/2')) return json(detail(2, false))
+      return undefined // 3 은 404(지워진 PR)
+    })
+    const ref = (id: number, workspace = 'ws'): { workspace: string; repo: string; id: number } => ({ workspace, repo: 'app', id })
+    const res = await listReviewRequests(null, () => false, [ref(1), ref(2), ref(3), ref(4, 'other')])
+    expect(res.complete).toBe(true)
+    expect(res.requests.map((r) => [r.id, r.title, r.approved])).toEqual([[1, 'PR 1', true]])
+    expect(calls().some((c) => c.url.endsWith('/pullrequests/4'))).toBe(false)
+  })
+
+  it('목록에서 빠졌어도 열려 있고 내가 리뷰어면 승인 전으로 돌려주고, 리뷰어에서 빠졌거나 403 이면 사라진 것으로 본다', async () => {
+    connect()
+    setBitbucketWorkspace('ws')
+    const detail = (id: number, reviewers: unknown[]): unknown => ({
+      id,
+      state: 'OPEN',
+      links: { html: { href: `https://bitbucket.org/ws/old/pull-requests/${id}` } },
+      reviewers,
+      participants: []
+    })
+    installFetch((url) => {
+      const u = new URL(url)
+      if (u.pathname === '/2.0/user') return json({ uuid: UUID })
+      if (u.pathname === '/2.0/repositories/ws') return json({ values: [] })
+      if (u.pathname.endsWith('/pullrequests/1')) return json(detail(1, [{ uuid: UUID }]))
+      if (u.pathname.endsWith('/pullrequests/2')) return json(detail(2, []))
+      if (u.pathname.endsWith('/pullrequests/3')) return json({ type: 'error' }, 403)
+      return undefined
+    })
+    const res = await listReviewRequests(null, () => false, [1, 2, 3].map((id) => ({ workspace: 'ws', repo: 'old', id })))
+    expect(res.complete).toBe(true)
+    expect(res.requests.map((r) => [r.id, r.approved])).toEqual([[1, false]])
+  })
+
+  it('사라진 PR 확인이 많아도 complete 를 false 로 만들지 않는다(상한을 넘은 행은 사라진 것으로 본다)', async () => {
+    connect()
+    setBitbucketWorkspace('ws')
+    installFetch((url) => {
+      const u = new URL(url)
+      if (u.pathname === '/2.0/user') return json({ uuid: UUID })
+      if (u.pathname === '/2.0/repositories/ws') return json({ values: [] })
+      if (u.pathname.includes('/pullrequests/')) return json({ state: 'MERGED', participants: [] })
+      return undefined
+    })
+    const pending = Array.from({ length: 45 }, (_, i) => ({ workspace: 'ws', repo: 'app', id: i + 1 }))
+    expect(await listReviewRequests(null, () => false, pending)).toEqual({ requests: [], complete: true })
+    expect(calls().filter((c) => c.url.includes('/pullrequests/'))).toHaveLength(40)
   })
 
   it('저장소 하나가 실패하면 나머지는 돌려주되 complete 는 false 다', async () => {

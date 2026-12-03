@@ -1,9 +1,11 @@
 // 오늘 대시보드의 '나에게 온 요청' 카드 (docs/ASSISTANT.md §11.6).
-// Jira 할당·멘션 댓글과 Bitbucket 리뷰 요청을 한 목록으로 보인다. 행마다 [할 일로]·[처리함] 을 둔다.
+// Jira 할당·멘션 댓글과 Bitbucket 리뷰 요청을 한 목록으로 보인다. 행마다 원본 상태(할 일·처리중·해결됨, 리뷰는 할 일·처리함)와
+// [할 일로]·[숨기기] 를 둔다. 끝난 요청은 아래로 모으고 [숨기기] 만 남긴다.
 // 둘 다 연결되지 않았으면 카드를 그리지 않는다(연결을 조르지 않는다).
 import { useState } from 'react'
-import type { InboxSourceStatus, RequestInboxItem, RequestInboxSnapshot, RequestKind } from '../../types'
+import type { InboxSourceStatus, RequestInboxItem, RequestInboxSnapshot, RequestKind, RequestStatus } from '../../types'
 import { Card } from '../ui'
+import { releaseItemStatus } from '../ui/tokens'
 import { CARD_COUNT, CARD_HEAD, ISSUE_KEY, MORE_LINK, ROW, ROW_TITLE } from './todayTokens'
 
 /** 접힌 상태에서 보이는 행 수 */
@@ -19,6 +21,25 @@ const KIND_CLS: Record<RequestKind, string> = {
   assigned: 'bg-blue-50 text-blue-700',
   mention: 'bg-amber-50 text-amber-800',
   review: 'bg-emerald-50 text-emerald-700'
+}
+
+const STATUS_CLS: Record<RequestStatus, string> = {
+  todo: releaseItemStatus.todo,
+  doing: releaseItemStatus.progress,
+  done: releaseItemStatus.done
+}
+
+/** 상태 글자. 리뷰는 승인했으면 '처리함', 티켓은 '해결됨' 이다. 상태를 모르면 null */
+export function statusLabel(item: Pick<RequestInboxItem, 'kind' | 'status'>): string | null {
+  if (item.status === 'todo') return '할 일'
+  if (item.status === 'doing') return '처리중'
+  if (item.status === 'done') return item.kind === 'review' ? '처리함' : '해결됨'
+  return null
+}
+
+/** 더 할 것이 없는 요청인가. 멘션은 티켓이 끝났어도 답이 필요할 수 있어 끝난 것으로 보지 않는다 */
+export function isFinished(item: Pick<RequestInboxItem, 'kind' | 'status'>): boolean {
+  return item.status === 'done' && item.kind !== 'mention'
 }
 
 /** '방금' · 'n분 전' · 'n시간 전' · 'n일 전'. 깨진 값이면 null */
@@ -71,6 +92,8 @@ function InboxRow({
 }): React.ReactNode {
   const when = relativeTime(item.requestedAt, now)
   const meta = [item.actor, when].filter(Boolean).join(' · ')
+  const status = statusLabel(item)
+  const finished = isFinished(item)
   return (
     <li data-request={item.id} className={ROW}>
       <span className={`mt-0.5 shrink-0 rounded px-1 text-[11px] font-medium ${KIND_CLS[item.kind]}`}>
@@ -86,6 +109,9 @@ function InboxRow({
           >
             {item.ref}
           </button>
+          {item.status && status ? (
+            <span className={`shrink-0 rounded px-1 text-[11px] font-medium ${STATUS_CLS[item.status]}`}>{status}</span>
+          ) : null}
           <span className={`${ROW_TITLE} max-w-full flex-none basis-auto`}>{item.title}</span>
         </div>
         {item.excerpt ? (
@@ -94,22 +120,24 @@ function InboxRow({
         {meta ? <p className="mt-0.5 text-[11px] text-gray-400 tabular-nums">{meta}</p> : null}
       </div>
       <span className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onToTodo(item.id)}
-          className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
-        >
-          할 일로
-        </button>
+        {finished ? null : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onToTodo(item.id)}
+            className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
+          >
+            할 일로
+          </button>
+        )}
         <button
           type="button"
           disabled={busy}
           onClick={() => onDismiss(item.id)}
           className="rounded-md px-2 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 disabled:opacity-50"
-          title="처리했어요. 다시 보이지 않아요"
+          title="목록에서 숨겨요. 다시 보이지 않아요"
         >
-          처리함
+          숨기기
         </button>
       </span>
     </li>
@@ -138,7 +166,9 @@ export default function RequestInboxCard({
 }): React.ReactNode {
   const [expanded, setExpanded] = useState(false)
   if (!snapshot || !inboxVisible(snapshot)) return null
-  const items = snapshot.items
+  // 남은 요청이 먼저다. 각 묶음 안의 순서(최신순)는 그대로 둔다
+  const pending = snapshot.items.filter((i) => !isFinished(i))
+  const items = [...pending, ...snapshot.items.filter(isFinished)]
   const shown = expanded ? items : items.slice(0, INBOX_VISIBLE)
   const hidden = items.length - shown.length
   const notes = sourceNotes(snapshot)
@@ -149,7 +179,7 @@ export default function RequestInboxCard({
         <div className={CARD_HEAD}>
           <h3 id="today-inbox-title" className="text-sm font-semibold text-gray-700">
             나에게 온 요청
-            {items.length > 0 ? <span className={CARD_COUNT}>{items.length}</span> : null}
+            {pending.length > 0 ? <span className={CARD_COUNT}>{pending.length}</span> : null}
           </h3>
         </div>
 
