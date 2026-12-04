@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import WorkShareCard, { PAST_DONE_LIMIT, PAST_MEETING_LIMIT, SHARE_SECTION_LIMIT } from './WorkShareCard'
+import WorkShareCard, { PAST_DONE_LIMIT, PAST_MEETING_LIMIT, SHARE_SECTION_LIMIT, todayWorkCounts } from './WorkShareCard'
 import { workShareText, type ShareItem, type ShareMeeting, type WorkShare } from './shareModel'
 import { collect, click, findButton, textOf } from './testTree'
 
@@ -42,12 +42,12 @@ const share = (over: Partial<WorkShare> = {}): WorkShare => {
 
 const handlers = () => ({ onOpenIssue: vi.fn(), onOpenTodo: vi.fn(), onOpenNote: vi.fn(), onCopy: vi.fn() })
 const html = (s: WorkShare): string => renderToStaticMarkup(<WorkShareCard share={s} {...handlers()} />)
-/** data-share-column 열 하나의 마크업(다음 열 시작 전까지) */
+/** data-share-column 열 하나의 마크업(다음 열 또는 미리보기 시작 전까지) */
 const column = (out: string, name: 'past' | 'today'): string => {
   const start = out.indexOf(`data-share-column="${name}"`)
   if (start < 0) return ''
-  const next = out.indexOf('data-share-column=', start + 1)
-  return out.slice(start, next < 0 ? undefined : next)
+  const ends = [out.indexOf('data-share-column=', start + 1), out.indexOf('data-share-section="preview"', start)].filter((i) => i >= 0)
+  return out.slice(start, ends.length > 0 ? Math.min(...ends) : undefined)
 }
 
 describe('WorkShareCard', () => {
@@ -102,21 +102,32 @@ describe('WorkShareCard', () => {
     expect(past).toContain('금 10:00')
   })
 
-  it('오늘 열: 작업 중 → 작업 예정 → 회의·리뷰 → 오늘 완료. 메모·리뷰 배지·요약은 보이고 오늘 회의는 시각만', () => {
+  it('오늘 열: 작업은 건수 한 줄(내 Jira 작업·할 일 카드와 겹치므로 행을 그리지 않는다), 회의·리뷰만 행으로', () => {
     const today = column(html(share()), 'today')
-    expect(today).toContain('오늘 완료')
-    expect(today).toContain('아침 메일 회신')
-    const pos = ['doing', 'planned', 'meetings', 'doneToday'].map((s) => today.indexOf(`data-share-section="${s}"`))
-    expect(pos.every((p) => p >= 0)).toBe(true)
-    expect([...pos].sort((a, b) => a - b)).toEqual(pos)
-    expect(today).toContain('>코드 리뷰<')
-    expect(today).toContain('>기한 지남<')
+    expect(today).toContain('작업 중 1 · 작업 예정 1 · 오늘 완료 1')
+    expect(today).toContain('내 Jira 작업·할 일 카드에 있어요')
+    expect(today).not.toContain('쿠폰 API')
+    expect(today).not.toContain('배포 체크리스트')
+    expect(today).not.toContain('아침 메일 회신')
     expect(today).toMatch(/PRD 리뷰<\/span><span[^>]*>리뷰<\/span>/)
     expect(today).toContain('범위 확정')
     expect(today).toContain('>14:00<')
-    expect(today).not.toContain('오늘 14:00')
-    expect(today.match(/>리뷰<\/span>/g)?.length).toBe(1)
     expect(today).not.toContain('스프린트 회고')
+  })
+
+  it('건수 줄은 0 인 묶음을 뺀다', () => {
+    expect(todayWorkCounts({ doing: [issue('A', 'a')], planned: [], doneToday: [] })).toEqual([{ label: '작업 중', count: 1 }])
+    expect(todayWorkCounts({ doing: [], planned: [], doneToday: [] })).toEqual([])
+  })
+
+  it('공유 글 미리보기: 복사할 평문을 그대로 접어 둔다', () => {
+    const s = share()
+    const out = html(s)
+    const preview = out.slice(out.indexOf('data-share-section="preview"'))
+    expect(out).toMatch(/<details data-share-section="preview"/)
+    expect(preview).toContain('공유 글 미리보기')
+    expect(preview).toContain('ICA-812 쿠폰 API (코드 리뷰)')
+    expect(preview).toContain('[오늘 완료]')
   })
 
   it('한 열이 비면 그 열에 흐린 한 줄. 어제 열 문구는 pastTitle 을 따른다', () => {
@@ -131,20 +142,7 @@ describe('WorkShareCard', () => {
     // 오늘 완료만 있어도 오늘 열은 비지 않는다
     const onlyDoneToday = html(share({ doing: [], planned: [], meetings: [] }))
     expect(column(onlyDoneToday, 'today')).not.toContain('진행 중·예정 작업이 없어요')
-    expect(column(onlyDoneToday, 'today')).toContain('data-share-section="doneToday"')
-  })
-
-  it('오늘 완료: 메모 없이 그리고 상한 8 뒤 외 n건, 클릭하면 이동한다', () => {
-    const many = Array.from({ length: SHARE_SECTION_LIMIT + 2 }, (_, i) => issue(`ICA-9${i}`, `오늘 끝낸 ${i}`, '완료됨'))
-    const out = html(share({ doneToday: many }))
-    const today = column(out, 'today')
-    const section = today.slice(today.indexOf('data-share-section="doneToday"'))
-    expect(section).toContain('외 2건')
-    expect(section).not.toContain('완료됨')
-    expect(section).not.toContain(`오늘 끝낸 ${SHARE_SECTION_LIMIT}<`)
-    const h = handlers()
-    click(findButton(WorkShareCard({ share: share(), ...h }), '아침 메일 회신'))
-    expect(h.onOpenTodo).toHaveBeenCalledWith(11)
+    expect(column(onlyDoneToday, 'today')).toContain('오늘 완료 1')
   })
 
   it('Jira 를 모르면 안내 한 줄, 알면 없다', () => {
@@ -159,7 +157,7 @@ describe('WorkShareCard', () => {
     expect(out).not.toContain('data-share-column')
   })
 
-  it('표시 상한: 어제 완료·어제 회의·오늘 섹션이 따로 걸린다', () => {
+  it('표시 상한: 어제 완료·어제 회의·오늘 회의가 따로 걸린다', () => {
     const done = Array.from({ length: PAST_DONE_LIMIT + 2 }, (_, i) => todo(100 + i, `완료 ${i}`))
     const past = Array.from({ length: PAST_MEETING_LIMIT + 1 }, (_, i) =>
       meeting({ id: `p${i}`, title: `지난 회의 ${i}`, day: 'past', dayLabel: '어제' })
@@ -184,15 +182,13 @@ describe('WorkShareCard', () => {
     expect(h.onCopy).toHaveBeenCalledWith(workShareText(s))
   })
 
-  it('행 클릭: 이슈·할 일(숫자 id)·회의록으로 이동하고 회의록 없는 회의는 버튼이 아니다', () => {
+  it('행 클릭: 어제 열 이슈·할 일(숫자 id)·회의록으로 이동하고 회의록 없는 회의는 버튼이 아니다', () => {
     const h = handlers()
     const tree = WorkShareCard({ share: share(), ...h })
     click(findButton(tree, '결제 버그 수정'))
     expect(h.onOpenIssue).toHaveBeenCalledWith('ICA-801')
     click(findButton(tree, '주간 보고 작성'))
     expect(h.onOpenTodo).toHaveBeenCalledWith(7)
-    click(findButton(tree, '쿠폰 API'))
-    expect(h.onOpenIssue).toHaveBeenLastCalledWith('ICA-812')
     click(findButton(tree, '스프린트 회고'))
     expect(h.onOpenNote).toHaveBeenCalledWith(30)
     click(findButton(tree, 'PRD 리뷰'))

@@ -244,6 +244,11 @@ export default function TodayView({
   const headerError = headerErrorText(eventsError, dashboard.schedule.connected, assistantError)
   const openSettings = (): void => useSettingsStore.getState().open('integrations')
   const showInbox = inboxVisible(inbox)
+  // 내 Jira 작업·다음 배포 카드에 행으로 보이는 이슈. 이 담당 요청만 [확인] 으로 끝낸다
+  const trackedKeys = useMemo(
+    () => new Set([...dashboard.jira.rows, ...(dashboard.release?.rows ?? [])].map((r) => r.key)),
+    [dashboard]
+  )
   const rows = gridRows(showInbox)
 
   return (
@@ -295,6 +300,7 @@ export default function TodayView({
               onToTodo={(id) => void toTodoFromInbox(id)}
               onDismiss={(id) => void useInboxStore.getState().dismiss(id)}
               onOpenSettings={openSettings}
+              trackedKeys={trackedKeys}
             />
           </div>
         ) : null}

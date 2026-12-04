@@ -159,6 +159,21 @@ describe('buildWorkShare — 작업 중·예정', () => {
     expect(w.done.map((i) => i.id)).toEqual(['PROJ-9'])
   })
 
+  it('작업 중·예정은 내 Jira 작업 카드와 같이 에픽과 범위 밖 이슈를 뺀다', () => {
+    const w = buildWorkShare(
+      input({
+        snapshot: snap([
+          issue('PROJ-8', { status: '진행 중' }),
+          issue('PROJ-20', { status: '진행 중', level: 'epic' }),
+          issue('PROJ-21', { status: '진행 중', inScope: false }),
+          issue('PROJ-22', { statusCategory: 'new', status: '할 일', level: 'epic' })
+        ])
+      })
+    )
+    expect(w.doing.map((i) => i.id)).toEqual(['PROJ-8'])
+    expect(w.planned.map((i) => i.id)).toEqual([])
+  })
+
   it('예정: 할 일 상태이고 범위 안 이슈(기한순 → 키 순) 다음 기한 지남·오늘 할 일(지남 먼저, 우선순위순)', () => {
     const w = buildWorkShare(
       input({

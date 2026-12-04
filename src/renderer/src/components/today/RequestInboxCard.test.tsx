@@ -11,7 +11,7 @@ vi.mock('react', async (importOriginal) => {
   }
 })
 
-const { default: RequestInboxCard, INBOX_VISIBLE, inboxVisible, relativeTime, sourceNotes, statusLabel } = await import(
+const { default: RequestInboxCard, INBOX_VISIBLE, inboxVisible, moreLabel, relativeTime, rowActions, sourceNotes, statusLabel } = await import(
   './RequestInboxCard'
 )
 const { click, findButton } = await import('./testTree')
@@ -49,7 +49,7 @@ const noop = (): void => {}
 const handlers = { onOpen: noop, onToTodo: noop, onDismiss: noop, onOpenSettings: noop }
 
 describe('RequestInboxCard', () => {
-  it('종류·출처·제목·요청자·시각·멘션 미리보기를 그린다', () => {
+  it('행 머리는 종류·요청자·시각, 그 아래 출처·제목·멘션 미리보기를 그린다', () => {
     const html = renderToStaticMarkup(
       <RequestInboxCard snapshot={snap()} now={NOW} busyIds={[]} error={null} {...handlers} />
     )
@@ -59,29 +59,49 @@ describe('RequestInboxCard', () => {
     expect(html).toContain('리뷰')
     expect(html).toContain('app #3')
     expect(html).toContain('“@나 확인 부탁”')
-    expect(html).toContain('을 · 3시간 전')
+    // 받은편지함 모양: 머리 줄에 종류 칩 → 요청자 → 상대 시각
+    expect(html).toMatch(/멘션<\/span><span[^>]*>을<\/span><span[^>]*>3시간 전<\/span>/)
   })
 
-  it('[할 일로]·[숨기기]·출처 버튼이 그 요청 id 로 부른다', () => {
+  it('멘션·리뷰의 [할 일로]·[숨기기], 담당의 [확인]·출처 버튼이 그 요청 id 로 부른다', () => {
     const onToTodo = vi.fn()
     const onDismiss = vi.fn()
     const onOpen = vi.fn()
-    const tree = RequestInboxCard({
-      snapshot: snap({ items: [item('ICA-1')] }),
-      now: NOW,
-      busyIds: [],
-      error: null,
-      onOpen,
-      onToTodo,
-      onDismiss,
-      onOpenSettings: noop
-    })
-    click(findButton(tree, '할 일로'))
-    click(findButton(tree, '숨기기'))
-    click(findButton(tree, 'ICA-1'))
-    expect(onToTodo).toHaveBeenCalledWith('ICA-1')
-    expect(onDismiss).toHaveBeenCalledWith('ICA-1')
-    expect(onOpen).toHaveBeenCalledWith('ICA-1')
+    const props = { now: NOW, busyIds: [], error: null, onOpen, onToTodo, onDismiss, onOpenSettings: noop }
+    const mention = RequestInboxCard({ ...props, snapshot: snap({ items: [item('ICA-2', { kind: 'mention' })] }) })
+    click(findButton(mention, '할 일로'))
+    click(findButton(mention, '숨기기'))
+    click(findButton(mention, 'ICA-2'))
+    expect(onToTodo).toHaveBeenCalledWith('ICA-2')
+    expect(onDismiss).toHaveBeenCalledWith('ICA-2')
+    expect(onOpen).toHaveBeenCalledWith('ICA-2')
+
+    // 작업 카드에 이미 보이는 담당 지정은 [할 일로] 를 두지 않는다. [확인] 이 숨기기와 같은 동작이다
+    const assigned = RequestInboxCard({ ...props, snapshot: snap({ items: [item('ICA-1')] }), trackedKeys: new Set(['ICA-1']) })
+    expect(() => findButton(assigned, '할 일로')).toThrow()
+    click(findButton(assigned, '확인'))
+    expect(onDismiss).toHaveBeenLastCalledWith('ICA-1')
+
+    // 작업 카드에 없는 담당 지정(기한 없는 할 일 상태·다른 프로젝트)은 할 일로 추적할 수 있다
+    const untracked = RequestInboxCard({ ...props, snapshot: snap({ items: [item('OPS-3')] }), trackedKeys: new Set(['ICA-1']) })
+    expect(() => findButton(untracked, '확인')).toThrow()
+    click(findButton(untracked, '할 일로'))
+    expect(onToTodo).toHaveBeenLastCalledWith('OPS-3')
+  })
+
+  it('행 동작: 작업 카드에 보이는 담당은 [확인], 그 밖 담당·멘션·리뷰는 [할 일로]·[숨기기], 끝난 요청은 [숨기기] 만', () => {
+    const tracked = new Set(['ICA-1'])
+    expect(rowActions({ kind: 'assigned', status: 'todo', ref: 'ICA-1' }, tracked)).toEqual(['confirm'])
+    expect(rowActions({ kind: 'assigned', status: 'doing', ref: 'ICA-1' }, tracked)).toEqual(['confirm'])
+    expect(rowActions({ kind: 'assigned', status: 'todo', ref: 'ICA-9' }, tracked)).toEqual(['toTodo', 'dismiss'])
+    expect(rowActions({ kind: 'assigned', status: 'todo', ref: 'ICA-1' })).toEqual(['toTodo', 'dismiss'])
+    // 멘션은 같은 이슈가 작업 카드에 있어도 답이 필요하다
+    expect(rowActions({ kind: 'mention', status: 'todo', ref: 'ICA-1' }, tracked)).toEqual(['toTodo', 'dismiss'])
+    expect(rowActions({ kind: 'review', status: null, ref: 'app #3' }, tracked)).toEqual(['toTodo', 'dismiss'])
+    expect(rowActions({ kind: 'assigned', status: 'done', ref: 'ICA-1' }, tracked)).toEqual(['dismiss'])
+    expect(rowActions({ kind: 'review', status: 'done', ref: 'app #3' })).toEqual(['dismiss'])
+    // 멘션은 티켓이 끝났어도 답이 필요할 수 있어 끝난 것으로 보지 않는다
+    expect(rowActions({ kind: 'mention', status: 'done', ref: 'ICA-1' })).toEqual(['toTodo', 'dismiss'])
   })
 
   it('상태 글자: 티켓은 할 일·처리중·해결됨, 리뷰는 할 일·처리함, 모르면 없음', () => {
@@ -93,7 +113,7 @@ describe('RequestInboxCard', () => {
     expect(statusLabel({ kind: 'assigned', status: null })).toBeNull()
   })
 
-  it('끝난 요청은 아래로 모으고 건수에서 빼며 [할 일로] 를 두지 않는다. 해결된 티켓의 멘션은 남은 요청이다', () => {
+  it('끝난 요청은 접어 두고 건수에서 빼며 펼칠 거리로 알린다. 해결된 티켓의 멘션은 남은 요청이다', () => {
     const html = renderToStaticMarkup(
       <RequestInboxCard
         snapshot={snap({
@@ -110,29 +130,45 @@ describe('RequestInboxCard', () => {
         {...handlers}
       />
     )
-    expect([...html.matchAll(/data-request="([^"]+)"/g)].map((m) => m[1])).toEqual(['ICA-7', 'ICA-6', 'PR-9', 'ICA-8'])
-    expect(html.match(/할 일로/g)).toHaveLength(2)
-    expect(html.match(/숨기기/g)).toHaveLength(4)
+    expect([...html.matchAll(/data-request="([^"]+)"/g)].map((m) => m[1])).toEqual(['ICA-7', 'ICA-6'])
     expect(html).toMatch(/나에게 온 요청<span[^>]*>2<\/span>/)
+    expect(html).toContain('끝난 요청 2건 더 보기')
+  })
+
+  it('남은 요청이 없고 끝난 요청만 있으면 빈 문구와 끝난 요청 펼치기를 함께 보인다', () => {
+    const html = renderToStaticMarkup(
+      <RequestInboxCard snapshot={snap({ items: [item('ICA-8', { status: 'done' })] })} now={NOW} busyIds={[]} error={null} {...handlers} />
+    )
+    expect(html).toContain('새로 온 요청이 없어요')
+    expect(html).toContain('끝난 요청 1건 더 보기')
+  })
+
+  it('펼칠 거리 문구', () => {
+    expect(moreLabel(0, 0)).toBeNull()
+    expect(moreLabel(2, 0)).toBe('남은 요청 2건 더 보기')
+    expect(moreLabel(0, 3)).toBe('끝난 요청 3건 더 보기')
+    expect(moreLabel(2, 3)).toBe('남은 요청 2건 · 끝난 요청 3건 더 보기')
   })
 
   it('처리 중인 요청의 버튼은 잠근다', () => {
     const tree = RequestInboxCard({
-      snapshot: snap({ items: [item('ICA-1')] }),
+      snapshot: snap({ items: [item('ICA-1'), item('ICA-2', { kind: 'mention' })] }),
       now: NOW,
-      busyIds: ['ICA-1'],
+      busyIds: ['ICA-1', 'ICA-2'],
       error: null,
-      ...handlers
+      ...handlers,
+      trackedKeys: new Set(['ICA-1'])
     })
     expect(findButton(tree, '할 일로').props.disabled).toBe(true)
+    expect(findButton(tree, '확인').props.disabled).toBe(true)
   })
 
-  it(`${INBOX_VISIBLE}건을 넘으면 접어 두고 외 n건을 보인다`, () => {
+  it(`${INBOX_VISIBLE}건을 넘으면 접어 두고 남은 요청 n건을 보인다`, () => {
     const items = Array.from({ length: INBOX_VISIBLE + 2 }, (_, i) => item(`ICA-${i + 10}`))
     const html = renderToStaticMarkup(
       <RequestInboxCard snapshot={snap({ items })} now={NOW} busyIds={[]} error={null} {...handlers} />
     )
-    expect(html).toContain('외 2건 더 보기')
+    expect(html).toContain('남은 요청 2건 더 보기')
     expect(html).not.toContain(`ICA-${INBOX_VISIBLE + 11}`)
   })
 

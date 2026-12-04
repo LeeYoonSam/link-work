@@ -1,7 +1,10 @@
 // 오늘 대시보드의 '나에게 온 요청' 카드 (docs/ASSISTANT.md §11.6).
-// Jira 할당·멘션 댓글과 Bitbucket 리뷰 요청을 한 목록으로 보인다. 행마다 원본 상태(할 일·처리중·해결됨, 리뷰는 할 일·처리함)와
-// [할 일로]·[숨기기] 를 둔다. 끝난 요청은 아래로 모으고 [숨기기] 만 남긴다.
-// 둘 다 연결되지 않았으면 카드를 그리지 않는다(연결을 조르지 않는다).
+// 받은편지함이다. 질문은 "누가 나에게 무엇을 넘겼나, 아직 분류하지 않은 것은?" 하나다. 분류하면 목록에서 빠진다.
+// Jira 할당·멘션 댓글과 Bitbucket 리뷰 요청을 한 목록으로 보인다. 행 머리는 종류 · 요청자 · 시각이고, 그 아래 출처 · 원본 상태 · 제목이다.
+// 동작은 종류마다 다르다. 담당 지정 이슈가 오늘 화면의 내 Jira 작업·다음 배포 카드에 이미 행으로 보이면 [확인](숨기기와 같다)
+// 하나만 둔다 — [할 일로] 를 두면 같은 이슈가 Jira·할 일·업무 공유에 겹쳐 나온다. 그 카드들에 없는 담당(기한 없는 '할 일' 상태,
+// 다른 프로젝트 등)과 멘션·리뷰는 [할 일로]·[숨기기] 다.
+// 끝난 요청은 접어 두고 '끝난 요청 n건' 으로 펼친다. 둘 다 연결되지 않았으면 카드를 그리지 않는다(연결을 조르지 않는다).
 import { useState } from 'react'
 import type { InboxSourceStatus, RequestInboxItem, RequestInboxSnapshot, RequestKind, RequestStatus } from '../../types'
 import { Card } from '../ui'
@@ -40,6 +43,27 @@ export function statusLabel(item: Pick<RequestInboxItem, 'kind' | 'status'>): st
 /** 더 할 것이 없는 요청인가. 멘션은 티켓이 끝났어도 답이 필요할 수 있어 끝난 것으로 보지 않는다 */
 export function isFinished(item: Pick<RequestInboxItem, 'kind' | 'status'>): boolean {
   return item.status === 'done' && item.kind !== 'mention'
+}
+
+/**
+ * 행 끝 동작. 끝난 요청은 [숨기기] 하나, 담당 지정 이슈가 작업 카드에 이미 보이면(trackedKeys) [확인] 하나,
+ * 그 밖은 [할 일로]·[숨기기]
+ */
+export function rowActions(
+  item: Pick<RequestInboxItem, 'kind' | 'status' | 'ref'>,
+  trackedKeys: ReadonlySet<string> = new Set()
+): ('toTodo' | 'confirm' | 'dismiss')[] {
+  if (isFinished(item)) return ['dismiss']
+  if (item.kind === 'assigned' && trackedKeys.has(item.ref)) return ['confirm']
+  return ['toTodo', 'dismiss']
+}
+
+/** 접힌 목록에서 펼칠 거리 문구. 남은 요청이 넘친 수와 끝난 요청 수. 둘 다 0 이면 null */
+export function moreLabel(hiddenPending: number, finished: number): string | null {
+  const parts = [hiddenPending > 0 ? `남은 요청 ${hiddenPending}건` : null, finished > 0 ? `끝난 요청 ${finished}건` : null].filter(
+    Boolean
+  )
+  return parts.length > 0 ? `${parts.join(' · ')} 더 보기` : null
 }
 
 /** '방금' · 'n분 전' · 'n시간 전' · 'n일 전'. 깨진 값이면 null */
@@ -81,26 +105,31 @@ function InboxRow({
   busy,
   onOpen,
   onToTodo,
-  onDismiss
+  onDismiss,
+  trackedKeys
 }: {
   item: RequestInboxItem
   now: Date
   busy: boolean
+  trackedKeys: ReadonlySet<string>
   onOpen: (id: string) => void
   onToTodo: (id: string) => void
   onDismiss: (id: string) => void
 }): React.ReactNode {
   const when = relativeTime(item.requestedAt, now)
-  const meta = [item.actor, when].filter(Boolean).join(' · ')
   const status = statusLabel(item)
   const finished = isFinished(item)
+  const actions = rowActions(item, trackedKeys)
   return (
-    <li data-request={item.id} className={ROW}>
-      <span className={`mt-0.5 shrink-0 rounded px-1 text-[11px] font-medium ${KIND_CLS[item.kind]}`}>
-        {KIND_LABEL[item.kind]}
-      </span>
+    <li data-request={item.id} className={`${ROW} ${finished ? 'opacity-60' : ''}`}>
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        {/* 머리: 무엇이 · 누가 · 언제 */}
+        <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] tabular-nums">
+          <span className={`shrink-0 rounded px-1 font-medium ${KIND_CLS[item.kind]}`}>{KIND_LABEL[item.kind]}</span>
+          {item.actor ? <span className="font-medium text-gray-700">{item.actor}</span> : null}
+          {when ? <span className="text-gray-400">{when}</span> : null}
+        </p>
+        <div className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <button
             type="button"
             onClick={() => onOpen(item.id)}
@@ -117,10 +146,9 @@ function InboxRow({
         {item.excerpt ? (
           <p className="mt-0.5 line-clamp-2 break-words text-xs text-gray-500">“{item.excerpt}”</p>
         ) : null}
-        {meta ? <p className="mt-0.5 text-[11px] text-gray-400 tabular-nums">{meta}</p> : null}
       </div>
       <span className="flex shrink-0 items-center gap-1">
-        {finished ? null : (
+        {actions.includes('toTodo') ? (
           <button
             type="button"
             disabled={busy}
@@ -129,16 +157,29 @@ function InboxRow({
           >
             할 일로
           </button>
-        )}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onDismiss(item.id)}
-          className="rounded-md px-2 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 disabled:opacity-50"
-          title="목록에서 숨겨요. 다시 보이지 않아요"
-        >
-          숨기기
-        </button>
+        ) : null}
+        {actions.includes('confirm') ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onDismiss(item.id)}
+            className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
+            title="오늘 화면 작업 카드에 이미 있어요. 확인하면 목록에서 빠져요"
+          >
+            확인
+          </button>
+        ) : null}
+        {actions.includes('dismiss') ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onDismiss(item.id)}
+            className="rounded-md px-2 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 disabled:opacity-50"
+            title="목록에서 숨겨요. 다시 보이지 않아요"
+          >
+            숨기기
+          </button>
+        ) : null}
       </span>
     </li>
   )
@@ -152,8 +193,11 @@ export default function RequestInboxCard({
   onOpen,
   onToTodo,
   onDismiss,
-  onOpenSettings
+  onOpenSettings,
+  trackedKeys = new Set()
 }: {
+  /** 오늘 화면의 내 Jira 작업·다음 배포 카드에 행으로 보이는 이슈 키. 담당 지정의 [확인] 판정에 쓴다 */
+  trackedKeys?: ReadonlySet<string>
   snapshot: RequestInboxSnapshot | null
   now: Date
   busyIds: string[]
@@ -168,9 +212,10 @@ export default function RequestInboxCard({
   if (!snapshot || !inboxVisible(snapshot)) return null
   // 남은 요청이 먼저다. 각 묶음 안의 순서(최신순)는 그대로 둔다
   const pending = snapshot.items.filter((i) => !isFinished(i))
-  const items = [...pending, ...snapshot.items.filter(isFinished)]
-  const shown = expanded ? items : items.slice(0, INBOX_VISIBLE)
-  const hidden = items.length - shown.length
+  const finished = snapshot.items.filter(isFinished)
+  // 접힌 상태: 남은 요청만 INBOX_VISIBLE 행. 펼치면 남은 요청 전부 → 끝난 요청
+  const shown = expanded ? [...pending, ...finished] : pending.slice(0, INBOX_VISIBLE)
+  const more = moreLabel(pending.length - Math.min(pending.length, INBOX_VISIBLE), finished.length)
   const notes = sourceNotes(snapshot)
 
   return (
@@ -183,7 +228,7 @@ export default function RequestInboxCard({
           </h3>
         </div>
 
-        {items.length === 0 ? (
+        {shown.length === 0 ? (
           <p className="px-4 pb-3 text-sm text-gray-400">새로 온 요청이 없어요.</p>
         ) : (
           <ul className="pb-1">
@@ -196,15 +241,16 @@ export default function RequestInboxCard({
                 onOpen={onOpen}
                 onToTodo={onToTodo}
                 onDismiss={onDismiss}
+                trackedKeys={trackedKeys}
               />
             ))}
           </ul>
         )}
 
-        {hidden > 0 || expanded ? (
+        {more !== null ? (
           <div className="border-t border-gray-100 px-4 py-2 text-right">
             <button type="button" onClick={() => setExpanded(!expanded)} className={MORE_LINK}>
-              {expanded ? '접기' : `외 ${hidden}건 더 보기`}
+              {expanded ? '접기' : more}
             </button>
           </div>
         ) : null}

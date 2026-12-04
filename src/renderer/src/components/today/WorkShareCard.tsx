@@ -1,7 +1,8 @@
 // 오늘 대시보드의 '업무 공유' 카드 (docs/ASSISTANT.md §11.3).
-// 데일리 스탠드업에서 팀에 공유할 업무를 '어제 / 오늘' 2열로 나눠 보인다.
-// - 어제 열: 지난 근무일(오늘 0시 전)에 완료한 작업과 지난 회의. 한 행 한 줄로 짧게
-// - 오늘 열: 작업 중 / 작업 예정 / 오늘 회의·리뷰 / 오늘 완료. 상태 메모·리뷰 배지·회의록 요약까지
+// 데일리 스탠드업에서 팀에 말할 글을 만드는 카드다. 질문은 "팀에 무엇을 말하나?" 하나다.
+// - 어제 열: 지난 근무일(오늘 0시 전)에 완료한 작업과 지난 회의. 다른 카드에 없는 내용이라 행으로 보인다
+// - 오늘 열: 오늘 회의·리뷰(회의록 요약 포함)만 행으로 보인다. 작업 중·작업 예정·오늘 완료는 내 Jira 작업·할 일 카드와
+//   겹치므로 건수 한 줄로 줄이고, 내용은 [공유 글 미리보기](복사할 평문 그대로)에서 확인한다
 // 행 선택은 shareModel 이 하고 여기서는 그리기·이동·복사 전달만 한다. 복사는 공유용 평문(workShareText, 상한 없이 전부)을
 // onCopy 로 넘긴다. 클립보드·피드백은 TodayView 가 맡는다
 import type { ShareItem, ShareMeeting, WorkShare } from './shareModel'
@@ -9,7 +10,7 @@ import { workShareText } from './shareModel'
 import { Card } from '../ui'
 import { CARD_COUNT, CARD_HEAD, ISSUE_KEY, ROW, ROW_TITLE } from './todayTokens'
 
-/** 오늘 열 섹션별 표시 상한. 넘치면 '외 n건' 으로 줄인다(복사 글은 전부 담는다) */
+/** 오늘 회의 표시 상한. 넘치면 '외 n건' 으로 줄인다(복사 글은 전부 담는다) */
 export const SHARE_SECTION_LIMIT = 8
 /** 어제 열 완료 항목 표시 상한 */
 export const PAST_DONE_LIMIT = 8
@@ -22,8 +23,6 @@ const SECTION_HEAD = 'px-4 pt-2 pb-0.5 text-[11px] font-medium text-gray-400'
 const COLUMN_HEAD = 'flex items-baseline gap-2 px-4 pt-3 pb-1 text-xs font-semibold text-gray-600'
 // 행 안의 이동 버튼. 행 폭을 차지하고 글자는 왼쪽 정렬한다
 const ROW_BUTTON = 'flex min-w-0 flex-1 items-start gap-2 rounded text-left hover:text-blue-700'
-// 행 옆 흐린 메모(Jira 상태 이름, '기한 지남')
-const ROW_NOTE = 'mt-0.5 shrink-0 whitespace-nowrap text-[11px] text-gray-400'
 // 어제 열의 한 줄 행. 넘치면 말줄임
 const COMPACT_ROW = 'flex min-w-0 items-center gap-1.5 px-4 py-0.5 text-xs text-gray-700'
 const COMPACT_BUTTON = 'flex min-w-0 flex-1 items-center gap-1.5 rounded text-left hover:text-blue-700'
@@ -95,32 +94,6 @@ function PastMeetingRow({
 
 // ── 오늘 열 ──
 
-function ItemRow({
-  item,
-  onOpenIssue,
-  onOpenTodo
-}: {
-  item: ShareItem
-  onOpenIssue: (key: string) => void
-  onOpenTodo: (id: number) => void
-}): React.ReactNode {
-  const isIssue = item.kind === 'issue'
-  return (
-    <li data-share-item={`${item.kind}-${item.id}`} className={ROW}>
-      <button
-        type="button"
-        onClick={() => (isIssue ? onOpenIssue(item.id) : onOpenTodo(Number(item.id)))}
-        className={ROW_BUTTON}
-        title={isIssue ? `${item.id} 프로젝트 화면에서 보기` : '할 일 화면에서 보기'}
-      >
-        {isIssue ? <span className={`${ISSUE_KEY} mt-0.5`}>{item.id}</span> : null}
-        <span className={ROW_TITLE}>{item.title}</span>
-      </button>
-      {item.note ? <span className={ROW_NOTE}>{item.note}</span> : null}
-    </li>
-  )
-}
-
 function MeetingRow({ row, onOpenNote }: { row: ShareMeeting; onOpenNote: (noteId: number) => void }): React.ReactNode {
   const body = (
     <>
@@ -150,27 +123,13 @@ function MeetingRow({ row, onOpenNote }: { row: ShareMeeting; onOpenNote: (noteI
   )
 }
 
-const TODAY_SECTION_TITLE = { doing: '작업 중', planned: '작업 예정', meetings: '회의·리뷰', doneToday: '오늘 완료' } as const
-
-function TodaySection({
-  name,
-  count,
-  children
-}: {
-  name: keyof typeof TODAY_SECTION_TITLE
-  count: number
-  children: React.ReactNode
-}): React.ReactNode {
-  return (
-    <div data-share-section={name}>
-      <p className={SECTION_HEAD}>
-        {TODAY_SECTION_TITLE[name]}
-        <span className="ml-1 tabular-nums">{count}</span>
-      </p>
-      <ul>{children}</ul>
-      {moreText(count, SHARE_SECTION_LIMIT)}
-    </div>
-  )
+/** 오늘 열의 작업 건수 한 줄. 0 인 묶음은 뺀다. 모두 0 이면 빈 배열 */
+export function todayWorkCounts(share: Pick<WorkShare, 'doing' | 'planned' | 'doneToday'>): { label: string; count: number }[] {
+  return [
+    { label: '작업 중', count: share.doing.length },
+    { label: '작업 예정', count: share.planned.length },
+    { label: '오늘 완료', count: share.doneToday.length }
+  ].filter((x) => x.count > 0)
 }
 
 export default function WorkShareCard({
@@ -194,26 +153,9 @@ export default function WorkShareCard({
   const pastMeetings = share.meetings.filter((m) => m.day === 'past')
   const todayMeetings = share.meetings.filter((m) => m.day === 'today')
   const pastEmpty = share.done.length === 0 && pastMeetings.length === 0
-  const todayEmpty =
-    share.doing.length === 0 && share.planned.length === 0 && todayMeetings.length === 0 && share.doneToday.length === 0
-  const itemSection = (name: 'doing' | 'planned' | 'doneToday'): React.ReactNode => {
-    const list = share[name]
-    if (list.length === 0) return null
-    return (
-      <TodaySection name={name} count={list.length}>
-        {list.slice(0, SHARE_SECTION_LIMIT).map((item) => (
-          <ItemRow
-            key={`${item.kind}-${item.id}`}
-            // 오늘 완료는 메모 없이 제목만 보인다
-            item={name === 'doneToday' ? { ...item, note: null } : item}
-            onOpenIssue={onOpenIssue}
-            onOpenTodo={onOpenTodo}
-          />
-        ))}
-      </TodaySection>
-    )
-  }
-
+  const workCounts = todayWorkCounts(share)
+  const todayEmpty = workCounts.length === 0 && todayMeetings.length === 0
+  const text = workShareText(share)
   return (
     <Card padding="none">
       <section id="today-share" aria-labelledby="today-share-title">
@@ -225,7 +167,7 @@ export default function WorkShareCard({
           </h3>
           <button
             type="button"
-            onClick={() => onCopy(workShareText(share))}
+            onClick={() => onCopy(text)}
             disabled={empty}
             title="팀 공유용 글로 복사해요"
             className="rounded-md bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
@@ -291,19 +233,39 @@ export default function WorkShareCard({
                 <div data-share-column="today" className="min-w-0 pb-2">
                   <p className={COLUMN_HEAD}>오늘</p>
                   {todayEmpty ? <p className={COLUMN_EMPTY}>진행 중·예정 작업이 없어요.</p> : null}
-                  {itemSection('doing')}
-                  {itemSection('planned')}
-                  {todayMeetings.length > 0 ? (
-                    <TodaySection name="meetings" count={todayMeetings.length}>
-                      {todayMeetings.slice(0, SHARE_SECTION_LIMIT).map((row) => (
-                        <MeetingRow key={row.id} row={row} onOpenNote={onOpenNote} />
-                      ))}
-                    </TodaySection>
+                  {workCounts.length > 0 ? (
+                    <p data-share-section="work-counts" className="px-4 pb-1 text-xs text-gray-600 tabular-nums">
+                      {workCounts.map((c) => `${c.label} ${c.count}`).join(' · ')}
+                      <span className="ml-1.5 text-gray-400">— 내 Jira 작업·할 일 카드에 있어요</span>
+                    </p>
                   ) : null}
-                  {itemSection('doneToday')}
+                  {todayMeetings.length > 0 ? (
+                    <div data-share-section="meetings">
+                      <p className={SECTION_HEAD}>
+                        회의·리뷰
+                        <span className="ml-1 tabular-nums">{todayMeetings.length}</span>
+                      </p>
+                      <ul>
+                        {todayMeetings.slice(0, SHARE_SECTION_LIMIT).map((row) => (
+                          <MeetingRow key={row.id} row={row} onOpenNote={onOpenNote} />
+                        ))}
+                      </ul>
+                      {moreText(todayMeetings.length, SHARE_SECTION_LIMIT)}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </div>
+            {/* 복사할 글 그대로. 접힌 채로 두고 스탠드업 전에 펼쳐 확인한다 */}
+            <details data-share-section="preview" className="group border-t border-gray-100">
+              <summary className="cursor-pointer list-none px-4 py-2 text-xs font-medium text-gray-500 select-none hover:text-gray-700">
+                <span className="group-open:hidden">공유 글 미리보기 ▸</span>
+                <span className="hidden group-open:inline">공유 글 접기 ▾</span>
+              </summary>
+              <pre className="mx-4 mb-3 max-h-80 overflow-auto rounded-md bg-gray-50 px-3 py-2 font-sans text-xs leading-relaxed whitespace-pre-wrap text-gray-700">
+                {text}
+              </pre>
+            </details>
           </>
         )}
       </section>

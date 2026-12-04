@@ -184,9 +184,12 @@ export function buildWorkShare(input: WorkShareInput): WorkShare {
 
   const doneIssues = mine.filter((i) => sinceFrom(parseIso(i.resolvedAt))).sort(byKey)
   const doneKeys = new Set(doneIssues.map((i) => i.key))
-  const doingIssues = mine.filter((i) => i.statusCategory === 'indeterminate' && !doneKeys.has(i.key)).sort(byKey)
+  // 작업 중·예정은 내 Jira 작업 카드(todayModel myOpenIssues)와 같은 집합 규칙을 쓴다: 에픽과 범위 밖 이슈는 뺀다
+  const doingIssues = mine
+    .filter((i) => i.statusCategory === 'indeterminate' && i.level !== 'epic' && i.inScope && !doneKeys.has(i.key))
+    .sort(byKey)
   const plannedIssues = mine
-    .filter((i) => i.statusCategory === 'new' && i.inScope && !doneKeys.has(i.key))
+    .filter((i) => i.statusCategory === 'new' && i.level !== 'epic' && i.inScope && !doneKeys.has(i.key))
     .sort((a, b) => {
       // 기한 있는 것 먼저 기한순, 그다음 키 순
       if (a.duedate !== b.duedate) {
