@@ -172,6 +172,7 @@ export default function TodayView({
   const lastSyncedAt = useTodayStore((s) => s.lastSyncedAt)
   const pastEvents = useTodayStore((s) => s.pastEvents)
   const meetingNotes = useTodayStore((s) => s.meetingNotes)
+  const holidays = useTodayStore((s) => s.holidays)
   const activeTodos = useTodoStore((s) => s.activeTodos)
   const completedTodos = useTodoStore((s) => s.completedTodos)
   const todoTags = useTodoStore((s) => s.tags)
@@ -279,6 +280,7 @@ export default function TodayView({
             onOpenIssue={(row) => openIssue(row.key)}
             onOpenRelease={() => void openRelease(dashboard.release)}
             unknownReason={releaseUnknownReason(dashboard)}
+            holidays={holidays}
           />
         </div>
 

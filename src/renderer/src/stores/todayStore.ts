@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { CalendarEvent, MeetingNoteItem } from '../types'
+import type { CalendarEvent, Holiday, MeetingNoteItem } from '../types'
+import { localDateKey } from '../components/todo/todoModel'
 import { previousWorkRange } from '../components/today/yesterdayModel'
 import { useAssistantStore } from './assistantStore'
 import { useTodoStore } from './todoStore'
@@ -13,6 +14,11 @@ import { useInboxStore } from './inboxStore'
 
 /** 캘린더를 받는 기간(일). 다음 주 배포·QA 일정까지 본다 */
 export const CALENDAR_RANGE_DAYS = 21
+/**
+ * 공휴일을 오늘 뒤로 받는 일수. 다음 배포를 Jira 릴리스 날짜로 정하면 타임라인이 캘린더 범위(21일)보다 길어질 수 있어
+ * 타임라인 상한(60칸)을 넘게 잡는다. 공휴일은 건수가 적고 12시간 캐시라 길게 받아도 부담이 없다
+ */
+export const HOLIDAY_AHEAD_DAYS = 90
 /** 오늘보다 앞서 받는 일수. 이미 끝난 QA 를 다음 배포에 묶으려고 본다(QA 가 배포 며칠 전에 끝난다) */
 export const CALENDAR_LOOKBACK_DAYS = 7
 
@@ -21,6 +27,8 @@ export interface TodayStore {
   eventsError: string | null
   /** 지난 근무일(previousWorkRange) 구간의 일정. 실패하면 직전 값을 둔다 */
   pastEvents: CalendarEvent[]
+  /** 오늘 7일 전 ~ HOLIDAY_AHEAD_DAYS 일 뒤의 대한민국 공휴일. 배포 타임라인이 휴일 칸을 칠한다. 실패하면 직전 값을 둔다 */
+  holidays: Holiday[]
   /** 요약된 회의록 목록(meetingNotes.list). 실패하면 직전 값을 둔다 */
   meetingNotes: MeetingNoteItem[]
   loading: boolean
@@ -37,6 +45,7 @@ let loadSeq = 0
 let rangeSeq = 0
 let pastSeq = 0
 let notesSeq = 0
+let holidaySeq = 0
 
 /** 테스트용: 모듈 상태(요청 번호)를 비운다 */
 export function resetTodayStoreInternals(): void {
@@ -44,6 +53,7 @@ export function resetTodayStoreInternals(): void {
   rangeSeq = 0
   pastSeq = 0
   notesSeq = 0
+  holidaySeq = 0
 }
 
 function errorText(e: unknown, fallback: string): string {
@@ -86,6 +96,21 @@ export const useTodayStore = create<TodayStore>((set) => {
     }
   }
 
+  // 공휴일. 오늘 7일 전 ~ HOLIDAY_AHEAD_DAYS 일 뒤를 YYYY-MM-DD 로 받는다. 실패는 조용히 넘긴다(주말 표시는 그대로다)
+  const fetchHolidays = async (force: boolean): Promise<void> => {
+    const seq = ++holidaySeq
+    const now = new Date()
+    const from = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - CALENDAR_LOOKBACK_DAYS))
+    const to = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + HOLIDAY_AHEAD_DAYS))
+    try {
+      const res = await window.api.calendar.holidays(from, to, force)
+      if (seq !== holidaySeq) return
+      if (res.success) set({ holidays: res.holidays })
+    } catch {
+      // 직전 값 유지
+    }
+  }
+
   const fetchNotes = async (): Promise<void> => {
     const seq = ++notesSeq
     try {
@@ -118,6 +143,7 @@ export const useTodayStore = create<TodayStore>((set) => {
       useInboxStore.getState().load(force),
       fetchRange(force),
       fetchPast(force),
+      fetchHolidays(force),
       fetchNotes()
     ])
     if (seq !== loadSeq) return
@@ -128,6 +154,7 @@ export const useTodayStore = create<TodayStore>((set) => {
     events: [],
     eventsError: null,
     pastEvents: [],
+    holidays: [],
     meetingNotes: [],
     loading: false,
     lastSyncedAt: null,

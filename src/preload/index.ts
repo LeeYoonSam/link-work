@@ -24,7 +24,10 @@ const api = {
     setSelectedCalendars: (ids: string[]) => ipcRenderer.invoke('calendar:setSelectedCalendars', ids),
     // 임의 구간(최대 45일) 일정. force 면 5분 캐시를 무시한다
     range: (fromISO: string, toISO: string, force?: boolean) =>
-      ipcRenderer.invoke('calendar:range', fromISO, toISO, force)
+      ipcRenderer.invoke('calendar:range', fromISO, toISO, force),
+    // 대한민국 공휴일(from~to 포함, YYYY-MM-DD). 12시간 캐시, force 면 무시한다
+    holidays: (from: string, to: string, force?: boolean) =>
+      ipcRenderer.invoke('calendar:holidays', from, to, force)
   },
   variable: {
     create: (input: Record<string, unknown>) => ipcRenderer.invoke('variable:create', input),

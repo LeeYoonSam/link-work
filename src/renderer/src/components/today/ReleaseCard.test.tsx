@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ReleaseCard, { dDayLabel, shortDayLabel } from './ReleaseCard'
-import { laneText, packEvents, qaSpan, trainDays } from './ReleaseTrainTimeline'
+import { dayKind, holidayMap, laneText, packEvents, qaSpan, trainDays, workDays } from './ReleaseTrainTimeline'
 import type { JiraRow, NextRelease } from './releaseModel'
 import { collect, click, findButton } from './testTree'
 
@@ -58,7 +58,7 @@ describe('ReleaseCard', () => {
     expect(html).toContain('data-lane="4.178.0" data-next="false"')
     // 오늘(11/19 = 배포 11/24 의 D-5) 칸은 첫 칸이다
     expect(html).toContain('data-today-col="1"')
-    expect(html).toContain('다음 배포 4.177.0: QA 11/19~11/23, 배포 11/24(화)')
+    expect(html).toContain('다음 배포 4.177.0: QA 11/19~11/23 (근무일 3일), 배포 11/24(화)')
     expect(html).toContain('오늘</span>')
     expect(html).toContain('내 작업 5건: 완료 3 · 리뷰 1 · 진행 1')
     expect(html).toContain('ICA-812')
@@ -210,5 +210,29 @@ describe('ReleaseCard', () => {
       ['b']
     ])
     expect(laneText({ version: null, date: '2026-12-03', qaStart: null, qaEnd: null, isNext: false })).toBe('버전 미정: QA 일정 없음, 배포 12/3(목)')
+  })
+
+  it('주말·공휴일: 칸을 빼지 않고 종류를 붙여 칠하며, QA 근무일 수를 툴팁에 쓴다', () => {
+    const hmap = holidayMap([{ date: '2026-11-25', name: '임시공휴일' }])
+    expect(dayKind('2026-11-21', hmap)).toBe('sat')
+    expect(dayKind('2026-11-22', hmap)).toBe('sun')
+    expect(dayKind('2026-11-25', hmap)).toBe('holiday')
+    expect(dayKind('2026-11-24', hmap)).toBe('work')
+    // 11/19(목)~11/23(월): 목·금·월 = 3일
+    expect(workDays('2026-11-19', '2026-11-23', hmap)).toBe(3)
+    expect(laneText({ version: '4.178.0', date: '2026-12-01', qaStart: '2026-11-24', qaEnd: '2026-11-30', isNext: false }, hmap)).toBe(
+      '4.178.0: QA 11/24~11/30 (근무일 4일), 배포 12/1(화)'
+    )
+
+    const html = renderToStaticMarkup(
+      <ReleaseCard release={release()} onOpenIssue={noop} onOpenRelease={noop} holidays={[{ date: '2026-11-25', name: '임시공휴일' }]} />
+    )
+    // 14일 범위(11/19~12/2) 모두 그린다 — 주말을 빼지 않는다
+    expect(html.match(/data-day="/g)).toHaveLength(14)
+    expect(html).toContain('data-day="2026-11-21" data-day-kind="sat"')
+    expect(html).toContain('data-day="2026-11-25" data-day-kind="holiday" title="11/25 임시공휴일"')
+    // 쉬는 날 바탕: 토·일 2번(11/21·22, 11/28·29) + 공휴일 1 = 5칸. 오늘(11/19)은 근무일이다
+    expect(html.match(/data-off-day="/g)).toHaveLength(5)
+    expect(html).toContain('공휴일 11/25 임시공휴일')
   })
 })

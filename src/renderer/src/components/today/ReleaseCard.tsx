@@ -2,6 +2,7 @@
 // 판정은 releaseModel 이 한다. 여기서는 그리기와 이동만 한다.
 import { shiftDay, type JiraRow, type NextRelease } from './releaseModel'
 import ReleaseTrainTimeline from './ReleaseTrainTimeline'
+import type { Holiday } from '../../types'
 import { Card } from '../ui'
 import { IssueRow } from './JiraWorkCard'
 import { CARD_COUNT, CARD_HEAD, MORE_LINK } from './todayTokens'
@@ -71,9 +72,12 @@ export default function ReleaseCard({
   release,
   onOpenIssue,
   onOpenRelease,
-  unknownReason = null
+  unknownReason = null,
+  holidays = []
 }: {
   release: NextRelease | null
+  // 타임라인의 공휴일 칸(todayStore.holidays)
+  holidays?: Holiday[]
   // release 가 null 인 까닭이 Jira 를 몰라서일 때(TodayDashboard.releaseUnknown).
   // 'not_connected' = 미연결·기본 프로젝트 없음, 'load_failed' = 불러오기 실패·불러오는 중
   unknownReason?: 'not_connected' | 'load_failed' | null
@@ -124,7 +128,7 @@ export default function ReleaseCard({
           </span>
         </div>
 
-        {release.train ? <ReleaseTrainTimeline train={release.train} today={shiftDay(release.date, -release.dDay)} /> : null}
+        {release.train ? <ReleaseTrainTimeline train={release.train} today={shiftDay(release.date, -release.dDay)} holidays={holidays} /> : null}
 
         {!release.linked ? (
           <p data-testid="release-unlinked" className="mx-4 mb-4 rounded-md bg-gray-50 px-3 py-2 text-xs text-gray-500">

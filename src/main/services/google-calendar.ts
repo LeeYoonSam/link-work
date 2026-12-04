@@ -324,6 +324,94 @@ export async function getRangeEvents(
   return { events, fetchedAt: new Date(now).toISOString() }
 }
 
+// ── 공휴일 (calendar:holidays) ──────────────────────────
+// Google 의 공개 '대한민국의 휴일' 캘린더. 사용자가 구독하지 않아도 calendar.readonly 로 읽힌다.
+// 대체공휴일·선거일·임시공휴일이 자동으로 반영되므로 표를 앱에 두지 않는다.
+export const KR_HOLIDAY_CALENDAR_ID = 'ko.south_korea#holiday@group.v.calendar.google.com'
+/** 공휴일은 드물게 바뀐다. 하루 한 번이면 충분하다 */
+const HOLIDAY_CACHE_MS = 12 * 60 * 60 * 1000
+const holidayCache = new Map<string, { holidays: Holiday[]; fetchedAt: number }>()
+const HOLIDAY_CACHE_LIMIT = 8
+const HOLIDAY_RANGE_MAX_DAYS = 120
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export interface Holiday {
+  /** YYYY-MM-DD */
+  date: string
+  name: string
+}
+
+/**
+ * 휴일 캘린더 일정 → 공휴일. 설명 첫 줄이 '공휴일'(영문 'Public holiday')인 종일 일정만 남긴다.
+ * 같은 캘린더에 섞인 기념일(어버이날·스승의날 등, 설명 '기념일')은 쉬는 날이 아니라 뺀다.
+ * 여러 날에 걸친 일정은 날마다 한 건으로 편다. 날짜 오름차순
+ */
+export function toHolidays(
+  items: { summary?: string | null; description?: string | null; start?: { date?: string | null } | null; end?: { date?: string | null } | null }[]
+): Holiday[] {
+  const out: Holiday[] = []
+  for (const item of items) {
+    const kind = (item.description ?? '').split('\n')[0].trim().toLowerCase()
+    if (kind !== '공휴일' && kind !== 'public holiday') continue
+    const start = item.start?.date ?? ''
+    if (!DATE_ONLY_RE.test(start)) continue
+    const endExcl = item.end?.date && DATE_ONLY_RE.test(item.end.date) ? item.end.date : null
+    const name = (item.summary ?? '').trim() || '공휴일'
+    const d = new Date(`${start}T00:00:00Z`)
+    for (let i = 0; i < 31; i++) {
+      const day = d.toISOString().slice(0, 10)
+      if (i > 0 && (!endExcl || day >= endExcl)) break
+      out.push({ date: day, name })
+      d.setUTCDate(d.getUTCDate() + 1)
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name))
+}
+
+/**
+ * from~to(포함, YYYY-MM-DD) 사이 대한민국 공휴일. 12시간 캐시(키 from|to), force 면 무시한다.
+ * 형식 오류·역순·120일 초과·미연결·API 오류는 throw 한다(IPC 가 Fail 로 바꾼다)
+ */
+export async function getHolidays(fromDate: unknown, toDate: unknown, force = false): Promise<Holiday[]> {
+  if (typeof fromDate !== 'string' || !DATE_ONLY_RE.test(fromDate)) throw new Error('from 형식이 올바르지 않습니다.')
+  if (typeof toDate !== 'string' || !DATE_ONLY_RE.test(toDate)) throw new Error('to 형식이 올바르지 않습니다.')
+  const fromMs = Date.parse(`${fromDate}T00:00:00Z`)
+  const toMs = Date.parse(`${toDate}T00:00:00Z`)
+  // 2026-02-30 같은 값은 날짜를 되돌려 본 값이 달라 걸러진다
+  const real = (ms: number, raw: string): boolean => !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === raw
+  if (!real(fromMs, fromDate) || !real(toMs, toDate)) throw new Error('날짜 형식이 올바르지 않습니다.')
+  if (toMs < fromMs) throw new Error('조회 기간이 올바르지 않습니다.')
+  if (toMs - fromMs > HOLIDAY_RANGE_MAX_DAYS * 86_400_000) {
+    throw new Error(`조회 기간은 ${HOLIDAY_RANGE_MAX_DAYS}일을 넘을 수 없습니다.`)
+  }
+  const key = `${fromDate}|${toDate}`
+  const now = Date.now()
+  const cached = holidayCache.get(key)
+  if (!force && cached && now - cached.fetchedAt < HOLIDAY_CACHE_MS) return cached.holidays
+
+  const auth = getAuthenticatedClient()
+  if (!auth) throw new Error('Google 캘린더가 연결되어 있지 않습니다.')
+  const calendar = google.calendar({ version: 'v3', auth })
+  // 종일 일정은 날짜 경계에 걸리므로 하루씩 넓혀 받고 범위로 다시 자른다
+  const res = await calendar.events.list({
+    calendarId: KR_HOLIDAY_CALENDAR_ID,
+    timeMin: new Date(fromMs - 86_400_000).toISOString(),
+    timeMax: new Date(toMs + 2 * 86_400_000).toISOString(),
+    singleEvents: true,
+    orderBy: 'startTime',
+    maxResults: 250
+  })
+  const holidays = toHolidays(res.data.items ?? []).filter((h) => h.date >= fromDate && h.date <= toDate)
+  holidayCache.delete(key)
+  holidayCache.set(key, { holidays, fetchedAt: now })
+  while (holidayCache.size > HOLIDAY_CACHE_LIMIT) {
+    const oldest = holidayCache.keys().next().value
+    if (oldest === undefined) break
+    holidayCache.delete(oldest)
+  }
+  return holidays
+}
+
 /**
  * 임의 기간의 일정 조회 (AI 어시스턴트용).
  * 캘린더 미연동 시 null을 반환해 호출자가 미연동/빈 일정을 구분할 수 있게 한다.
@@ -347,6 +435,7 @@ export function clearCache(): void {
   lastTodayFetchTime = 0
   weekCache.clear()
   rangeCache.clear()
+  holidayCache.clear()
 }
 
 /**

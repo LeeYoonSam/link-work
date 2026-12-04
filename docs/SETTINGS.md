@@ -133,16 +133,19 @@ Google 카드가 연결됨일 때 카드 안에 `CalendarPicker`(`components/set
 interface CalendarListEntry { id: string; summary: string; primary: boolean; color: string | null }
 type Fail = { success: false; error: string }
 
-// preload: window.api.calendar.listCalendars / setSelectedCalendars / range
+// preload: window.api.calendar.listCalendars / setSelectedCalendars / range / holidays
 'calendar:listCalendars'        () => { success: true; calendars: CalendarListEntry[]; selectedIds: string[] } | Fail
 'calendar:setSelectedCalendars' (ids: string[]) => { success: true; selectedIds: string[] } | Fail
 'calendar:range'                (fromISO: string, toISO: string, force?: boolean)
                                   => { success: true; events: CalendarEvent[]; fetchedAt: string } | Fail
+'calendar:holidays'             (from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', force?: boolean)
+                                  => { success: true; holidays: { date: string; name: string }[] } | Fail
 ```
 
 - `calendar:listCalendars`: 기본 캘린더 항목의 `id` 는 실제 id 대신 `'primary'` 다. 그래서 `selectedIds` 와 그대로 비교할 수 있다.
 - `calendar:setSelectedCalendars`: 빈 배열·문자열이 아닌 값·빈 문자열은 거절(Fail)한다. 중복은 지우고 저장한 값을 돌려준다.
 - `calendar:range`: 오늘 대시보드가 쓴다(오늘 0시 ~ +21일). 형식 오류·역순·45일 초과·미연결·전부 실패는 Fail. 5분 캐시(키 `from|to`), `force` 면 캐시를 무시한다. `fetchedAt` 은 실제로 받은 시각(ISO)이다.
+- `calendar:holidays`: 오늘 대시보드의 배포 타임라인이 쓴다. Google 공개 캘린더 '대한민국의 휴일'(`KR_HOLIDAY_CALENDAR_ID`)을 가져올 캘린더 선택과 무관하게 `calendar.readonly` 로 읽는다. 설명 첫 줄이 '공휴일'(영문 'Public holiday')인 종일 일정만 남기고 같은 캘린더의 기념일(설명 '기념일')은 뺀다. 여러 날 일정은 날마다 한 건으로 편다. 대체공휴일은 '쉬는 날 …' 이름으로 따로 온다. from~to(포함) 밖은 자른다. 형식 오류·역순·120일 초과·미연결·API 오류는 Fail. 12시간 캐시(키 `from|to`), `force` 면 무시한다.
 
 ## 알려진 한계
 

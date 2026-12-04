@@ -52,6 +52,15 @@ export interface CalendarAPI {
     toISO: string,
     force?: boolean
   ) => Promise<{ success: true; events: CalendarEvent[]; fetchedAt: string } | Fail>
+  // 대한민국 공휴일(from~to 포함, YYYY-MM-DD, 120일 이하). 기념일은 빠진다
+  holidays: (from: string, to: string, force?: boolean) => Promise<{ success: true; holidays: Holiday[] } | Fail>
+}
+
+/** 공휴일 하루. 대체공휴일은 '쉬는 날 …' 이름으로 따로 온다 */
+export interface Holiday {
+  /** YYYY-MM-DD */
+  date: string
+  name: string
 }
 
 // ── 오늘 대시보드 신호 (docs/ASSISTANT.md §11). 한 줄 브리핑·신호 문구는 렌더러 규칙(todayModel)이 만든다 ──

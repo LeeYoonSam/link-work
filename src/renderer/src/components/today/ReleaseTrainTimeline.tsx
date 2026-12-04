@@ -2,7 +2,10 @@
 // 버전마다 한 줄(레인)을 두고 QA 구간 막대와 배포 표식을 날짜 칸에 그린다. 오늘 칸은 모든 레인을 세로로 가로지른다.
 // 배포일에 다음 버전 QA 가 시작되는 겹침을, 레인과 위의 '오늘' 줄로 한눈에 보이려는 화면이다.
 // 버전 레인 아래 '일정' 줄에는 배포 일정이 있는 캘린더(Tech 등)의 행사(예: 블프 이벤트 QA)를 그린다.
+// 주말·공휴일은 빼지 않고 좁은 칸·옅은 바탕·글자색(토 파랑, 일·공휴일 빨강)으로 쉬는 날임을 보인다.
+// 날짜 축이 끊기지 않아야 QA 막대 길이와 D-day 가 실제 날수와 맞고, 주말에 앱을 열어도 오늘 칸이 남는다.
 // 판정(어느 QA 가 어느 배포의 것인지)은 releaseModel 이 한다. 여기서는 그리기만 한다.
+import type { Holiday } from '../../types'
 import type { ReleaseTrain, TrainEvent, TrainLane, TrainTodayKind } from './releaseModel'
 import { shiftDay, trainToday } from './releaseModel'
 
@@ -32,6 +35,37 @@ export function qaSpan(lane: TrainLane, train: Pick<ReleaseTrain, 'from' | 'to'>
 }
 
 const versionText = (v: string | null): string => v ?? '버전 미정'
+
+export type DayKind = 'work' | 'sat' | 'sun' | 'holiday'
+
+/** 공휴일 이름 맵. 같은 날 둘이면 ' · ' 로 잇는다 */
+export function holidayMap(holidays: Holiday[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const h of holidays) out.set(h.date, out.has(h.date) ? `${out.get(h.date)} · ${h.name}` : h.name)
+  return out
+}
+
+/** 날의 종류. 토요일 공휴일은 공휴일로 본다(빨강이 먼저다) */
+export function dayKind(day: string, holidays: Map<string, string>): DayKind {
+  if (holidays.has(day)) return 'holiday'
+  const wd = parts(day).wd
+  return wd === 0 ? 'sun' : wd === 6 ? 'sat' : 'work'
+}
+
+/** from~to(포함) 가운데 근무일 수 */
+export function workDays(from: string, to: string, holidays: Map<string, string>): number {
+  let n = 0
+  for (let d = from, i = 0; d <= to && i < 60; d = shiftDay(d, 1), i++) if (dayKind(d, holidays) === 'work') n++
+  return n
+}
+
+/** 날짜 머리 글자색. 오늘은 따로 칠한다 */
+const DAY_HEAD_CLS: Record<DayKind, string> = {
+  work: 'text-gray-400',
+  sat: 'text-blue-400',
+  sun: 'text-rose-400',
+  holiday: 'text-rose-500 font-medium'
+}
 
 /** 행사 줄 상한. 넘치는 행사는 낭독용 목록에만 남는다 */
 const EVENT_ROW_LIMIT = 2
@@ -66,9 +100,11 @@ const TODAY_TEXT: Record<TrainTodayKind, string> = {
   event: ''
 }
 
-/** 레인 한 줄의 읽을 거리. 화면 낭독용 목록과 툴팁에 쓴다 */
-export function laneText(lane: TrainLane): string {
-  const qa = lane.qaStart ? `QA ${md(lane.qaStart)}${lane.qaEnd && lane.qaEnd !== lane.qaStart ? `~${md(lane.qaEnd)}` : ''}` : 'QA 일정 없음'
+/** 레인 한 줄의 읽을 거리. 화면 낭독용 목록과 툴팁에 쓴다. QA 가 여러 날이면 그중 근무일 수를 붙인다 */
+export function laneText(lane: TrainLane, holidays: Map<string, string> = new Map()): string {
+  const multi = !!lane.qaStart && !!lane.qaEnd && lane.qaEnd !== lane.qaStart
+  const work = multi ? ` (근무일 ${workDays(lane.qaStart!, lane.qaEnd!, holidays)}일)` : ''
+  const qa = lane.qaStart ? `QA ${md(lane.qaStart)}${multi ? `~${md(lane.qaEnd!)}` : ''}${work}` : 'QA 일정 없음'
   const p = parts(lane.date)
   return `${versionText(lane.version)}: ${qa}, 배포 ${p.m}/${p.d}(${WEEKDAYS[p.wd]})`
 }
@@ -103,10 +139,22 @@ function TodayLine({ train, today }: { train: ReleaseTrain; today: string }): Re
   )
 }
 
-export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseTrain; today: string }): React.ReactNode {
+export default function ReleaseTrainTimeline({
+  train,
+  today,
+  holidays = []
+}: {
+  train: ReleaseTrain
+  today: string
+  /** 대한민국 공휴일(todayStore.holidays). 못 받았으면 주말만 칠한다 */
+  holidays?: Holiday[]
+}): React.ReactNode {
   const days = trainDays(train)
+  const hmap = holidayMap(holidays)
+  const kinds = days.map((d) => dayKind(d, hmap))
   const todayCol = days.indexOf(today) + 1
-  const cols = `5.25rem repeat(${days.length}, minmax(0, 1fr))`
+  // 쉬는 날 칸은 좁힌다(오늘이면 그대로). 날짜 축은 끊지 않는다
+  const cols = `5.25rem ${days.map((d, i) => (kinds[i] !== 'work' && d !== today ? 'minmax(0, 0.6fr)' : 'minmax(0, 1fr)')).join(' ')}`
   const laneRow = (i: number): number => i + 2
   const eventRows = packEvents(train.events ?? [])
   const rowCount = train.lanes.length + eventRows.length
@@ -117,9 +165,16 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
         {train.lanes.map((l) => (
           <li key={l.date}>
             {l.isNext ? '다음 배포 ' : l.date < today ? '지난 배포 ' : ''}
-            {laneText(l)}
+            {laneText(l, hmap)}
           </li>
         ))}
+        {days
+          .filter((d) => hmap.has(d))
+          .map((d) => (
+            <li key={`holiday-${d}`}>
+              공휴일 {md(d)} {hmap.get(d)}
+            </li>
+          ))}
         {(train.events ?? []).map((e) => (
           <li key={e.id}>일정 {eventText(e)}</li>
         ))}
@@ -127,6 +182,18 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
       {/* @container: 카드가 좁으면(칸이 '배포' 두 글자보다 좁으면) 배포 표식을 ◆ 로 줄인다 */}
       <div aria-hidden className="@container px-4 pb-3">
         <div className="grid items-center gap-y-1.5" style={{ gridTemplateColumns: cols }}>
+          {/* 쉬는 날 칸: 옅은 바탕으로 머리부터 마지막 줄까지 칠한다. 오늘 칸이 그 위에 덮인다 */}
+          {days.map((d, i) =>
+            kinds[i] !== 'work' && d !== today ? (
+              <div
+                key={`off-${d}`}
+                data-off-day={kinds[i]}
+                className={`self-stretch ${kinds[i] === 'sat' ? 'bg-slate-50' : 'bg-rose-50/60'}`}
+                style={{ gridColumn: i + 2, gridRow: `1 / span ${rowCount + 1}` }}
+              />
+            ) : null
+          )}
+
           {/* 오늘 칸: 머리부터 마지막 레인까지 세로로 가로지른다 */}
           {todayCol > 0 ? (
             <div
@@ -140,12 +207,15 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
           {days.map((d, i) => {
             const p = parts(d)
             const isToday = d === today
-            const weekend = p.wd === 0 || p.wd === 6
+            const holiday = hmap.get(d)
             return (
               <span
                 key={d}
+                data-day={d}
+                data-day-kind={kinds[i]}
+                title={holiday ? `${p.m}/${p.d} ${holiday}` : undefined}
                 className={`relative z-10 py-1 text-center text-[11px] leading-tight tabular-nums ${
-                  isToday ? 'font-semibold text-blue-700' : weekend ? 'text-gray-300' : 'text-gray-400'
+                  isToday ? 'font-semibold text-blue-700' : DAY_HEAD_CLS[kinds[i]]
                 }`}
                 style={{ gridColumn: i + 2, gridRow: 1 }}
               >
@@ -166,7 +236,7 @@ export default function ReleaseTrainTimeline({ train, today }: { train: ReleaseT
                 key={`${lane.date}-label`}
                 data-lane={lane.version ?? lane.date}
                 data-next={lane.isNext ? 'true' : 'false'}
-                title={laneText(lane)}
+                title={laneText(lane, hmap)}
                 className="relative z-10 min-w-0 pr-2 leading-tight"
                 style={{ gridColumn: 1, gridRow: laneRow(i) }}
               >

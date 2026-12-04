@@ -12,7 +12,8 @@ import {
   listCalendars,
   getSelectedCalendarIds,
   setSelectedCalendarIds,
-  getRangeEvents
+  getRangeEvents,
+  getHolidays
 } from '../services/google-calendar'
 
 function fail(error: unknown): { success: false; error: string } {
@@ -73,6 +74,15 @@ export function registerCalendarIpc(): void {
     try {
       const r = await getRangeEvents(fromISO, toISO, force === true)
       return { success: true, events: r.events, fetchedAt: r.fetchedAt }
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  // 대한민국 공휴일(from~to 포함, YYYY-MM-DD). 오늘 화면의 배포 타임라인이 휴일 칸을 칠한다
+  ipcMain.handle('calendar:holidays', async (_event, from: unknown, to: unknown, force?: unknown) => {
+    try {
+      return { success: true, holidays: await getHolidays(from, to, force === true) }
     } catch (error) {
       return fail(error)
     }

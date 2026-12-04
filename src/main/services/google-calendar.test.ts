@@ -51,6 +51,9 @@ import {
   fetchEventsInRange,
   getEventsInRange,
   getRangeEvents,
+  getHolidays,
+  KR_HOLIDAY_CALENDAR_ID,
+  toHolidays,
   getSelectedCalendarIds,
   getTodayEvents,
   clearCache,
@@ -273,5 +276,51 @@ describe('getRangeEvents (calendar:range)', () => {
     expect(state.listArgs).toHaveLength(1)
     await getRangeEvents(from, to, true)
     expect(state.listArgs).toHaveLength(2)
+  })
+})
+
+describe('toHolidays', () => {
+  it('설명 첫 줄이 공휴일인 종일 일정만 남기고 기념일은 뺀다', () => {
+    const out = toHolidays([
+      { summary: '어버이날', description: '기념일\n기념일을 숨기려면 …', start: { date: '2026-05-08' }, end: { date: '2026-05-09' } },
+      { summary: '어린이날', description: '공휴일', start: { date: '2026-05-05' }, end: { date: '2026-05-06' } },
+      { summary: '쉬는 날 부처님오신날', description: '공휴일', start: { date: '2026-05-25' }, end: { date: '2026-05-26' } },
+      { summary: 'Christmas Day', description: 'Public holiday', start: { date: '2026-12-25' }, end: { date: '2026-12-26' } },
+      { summary: '설명 없음', start: { date: '2026-05-01' }, end: { date: '2026-05-02' } }
+    ])
+    expect(out).toEqual([
+      { date: '2026-05-05', name: '어린이날' },
+      { date: '2026-05-25', name: '쉬는 날 부처님오신날' },
+      { date: '2026-12-25', name: 'Christmas Day' }
+    ])
+  })
+
+  it('여러 날 일정은 날마다 한 건으로 편다', () => {
+    const out = toHolidays([{ summary: '설날 연휴', description: '공휴일', start: { date: '2027-02-06' }, end: { date: '2027-02-09' } }])
+    expect(out.map((h) => h.date)).toEqual(['2027-02-06', '2027-02-07', '2027-02-08'])
+  })
+})
+
+describe('getHolidays', () => {
+  const XMAS = { summary: '기독탄신일', description: '공휴일', start: { date: '2026-12-25' }, end: { date: '2026-12-26' } }
+  const NEW_YEAR = { summary: '새해', description: '공휴일', start: { date: '2027-01-01' }, end: { date: '2027-01-02' } }
+
+  it('휴일 캘린더를 조회해 범위 안 공휴일만 돌려주고 12시간 캐시한다', async () => {
+    state.perCalendar[KR_HOLIDAY_CALENDAR_ID] = [XMAS, NEW_YEAR]
+    const out = await getHolidays('2026-11-27', '2026-12-31')
+    expect(out).toEqual([{ date: '2026-12-25', name: '기독탄신일' }])
+    expect(state.listArgs[0]).toMatchObject({ calendarId: KR_HOLIDAY_CALENDAR_ID, singleEvents: true })
+    await getHolidays('2026-11-27', '2026-12-31')
+    expect(state.listArgs).toHaveLength(1)
+    await getHolidays('2026-11-27', '2026-12-31', true)
+    expect(state.listArgs).toHaveLength(2)
+  })
+
+  it('형식 오류·역순·미연결은 던진다', async () => {
+    await expect(getHolidays('2026/12/01', '2026-12-31')).rejects.toThrow('형식')
+    await expect(getHolidays('2026-02-30', '2026-03-31')).rejects.toThrow('형식')
+    await expect(getHolidays('2026-12-31', '2026-12-01')).rejects.toThrow('기간')
+    state.auth = null
+    await expect(getHolidays('2026-12-01', '2026-12-31')).rejects.toThrow('연결')
   })
 })

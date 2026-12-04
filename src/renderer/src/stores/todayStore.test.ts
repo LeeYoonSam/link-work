@@ -42,10 +42,12 @@ const NOTE = { id: 7, title: '어제 회의 기록', started_at: '2026-11-18 10:
 
 type RangeFn = (from: string, to: string, force: boolean) => unknown
 
-let api: { calendar: { range: Fn }; meetingNotes: { list: Fn } }
+let api: { calendar: { range: Fn; holidays: Fn }; meetingNotes: { list: Fn } }
 
-const { useTodayStore, resetTodayStoreInternals, calendarRange, CALENDAR_RANGE_DAYS, CALENDAR_LOOKBACK_DAYS } = await import('./todayStore')
+const { useTodayStore, resetTodayStoreInternals, calendarRange, CALENDAR_RANGE_DAYS, CALENDAR_LOOKBACK_DAYS, HOLIDAY_AHEAD_DAYS } = await import('./todayStore')
 const { previousWorkRange } = await import('../components/today/yesterdayModel')
+
+const HOLIDAY = { date: '2026-12-25', name: '기독탄신일' }
 
 /** 오늘 범위 요청인가(지난 근무일 요청과 구분) */
 const isTodayRange = (from: string): boolean => from === calendarRange(new Date()).from
@@ -59,7 +61,8 @@ beforeEach(() => {
         success: true,
         events: isTodayRange(from) ? [EVENT] : [PAST_EVENT],
         fetchedAt: '2026-11-19T02:00:00Z'
-      }))
+      })),
+      holidays: vi.fn(async () => ({ success: true, holidays: [HOLIDAY] }))
     },
     meetingNotes: { list: vi.fn(async () => [NOTE]) }
   }
@@ -73,6 +76,31 @@ describe('calendarRange', () => {
     const r = calendarRange(new Date(2026, 10, 19, 11, 20))
     expect(new Date(r.from).getTime()).toBe(new Date(2026, 10, 19 - CALENDAR_LOOKBACK_DAYS).getTime())
     expect(new Date(r.to).getTime()).toBe(new Date(2026, 10, 19 + CALENDAR_RANGE_DAYS).getTime())
+  })
+})
+
+describe('holidays', () => {
+  it('오늘 7일 전 ~ HOLIDAY_AHEAD_DAYS 일 뒤(YYYY-MM-DD, 타임라인 상한 60칸보다 길게) 공휴일을 받는다', async () => {
+    await useTodayStore.getState().load()
+    const now = new Date()
+    const key = (d: Date): string =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    expect(api.calendar.holidays).toHaveBeenCalledWith(
+      key(new Date(now.getFullYear(), now.getMonth(), now.getDate() - CALENDAR_LOOKBACK_DAYS)),
+      key(new Date(now.getFullYear(), now.getMonth(), now.getDate() + HOLIDAY_AHEAD_DAYS)),
+      false
+    )
+    expect(useTodayStore.getState().holidays).toEqual([HOLIDAY])
+    expect(HOLIDAY_AHEAD_DAYS).toBeGreaterThan(60)
+  })
+
+  it('공휴일 실패는 직전 값을 두고 일정 오류로 올리지 않는다', async () => {
+    await useTodayStore.getState().load()
+    api.calendar.holidays.mockResolvedValueOnce({ success: false, error: 'down' })
+    await useTodayStore.getState().refresh()
+    expect(api.calendar.holidays).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), true)
+    expect(useTodayStore.getState().holidays).toEqual([HOLIDAY])
+    expect(useTodayStore.getState().eventsError).toBeNull()
   })
 })
 
