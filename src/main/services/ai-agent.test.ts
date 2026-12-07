@@ -773,6 +773,23 @@ describe('runAiQuery — 회의 기록 도구', () => {
     expect(results[1].behavior).toBe('deny')
   })
 
+  it('회의 도구 진행 라벨은 "중"으로 끝나지 않는다 — 화면이 "… 중…"을 붙인다', async () => {
+    const { sent } = await runChat('ask', async function* () {
+      yield {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 's1', name: 'mcp__linkwork__search_meetings', input: {} },
+            { type: 'tool_use', id: 'e1', name: 'mcp__linkwork__get_meeting_excerpt', input: {} }
+          ]
+        }
+      }
+      yield RESULT_MESSAGE
+    })
+    const labels = sent.filter((e) => e.event === 'tool').map((e) => e.label as string)
+    expect(labels).toEqual(['회의 검색', '회의 원문 읽기'])
+  })
+
   it('회의 도구는 자동 허용 목록에서 빠져 canUseTool 을 거친다', async () => {
     const { options } = await runChat('ask', async function* () {
       yield RESULT_MESSAGE
