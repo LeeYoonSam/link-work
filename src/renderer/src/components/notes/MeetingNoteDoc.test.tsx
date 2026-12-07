@@ -55,12 +55,12 @@ const BASE = {
   generated_at: '2026-11-20 11:00:00'
 }
 
-describe('MeetingNoteDoc 요약 섹션', () => {
+describe('MeetingNoteDoc 간소화 문서', () => {
   afterEach(() => {
     detail.summary = null
   })
 
-  it('새 요약은 키워드 → TL;DR → 결정사항 → 액션아이템 → 미결 질문 → 주제별 요약 순으로 그리고 시각을 mm:ss로 붙인다', () => {
+  it('결론 → 결정사항 → 액션아이템 → 미결 질문 → 다룬 주제 순으로 그리고 포인트·키워드·시각·전사는 그리지 않는다', () => {
     detail.summary = {
       ...BASE,
       tldr: '배포 일정을 확정했다.',
@@ -71,22 +71,19 @@ describe('MeetingNoteDoc 요약 섹션', () => {
       open_questions: [{ text: '핫픽스 담당', at_ms: null }]
     }
     const html = renderToStaticMarkup(<MeetingNoteDoc />)
-    const order = ['키워드', 'TL;DR', '결정사항', '액션아이템', '미결 질문', '주제별 요약'].map((t) =>
-      html.indexOf(`>${t}</h2>`)
-    )
+    const order = ['결론', '결정사항', '액션아이템', '미결 질문', '다룬 주제'].map((t) => html.indexOf(`>${t}</h2>`))
     order.forEach((idx) => expect(idx).toBeGreaterThanOrEqual(0))
     expect([...order].sort((a, b) => a - b)).toEqual(order)
-    expect(html).toContain('배포 · QA')
-    expect(html).toContain('금요일에 배포한다')
-    expect(html).toContain('12:34')
-    expect(html).toContain('02:05')
-    expect(html).toContain('01:05')
-    expect(html).toContain('금요일 배포 제안')
-    expect(html).not.toContain('>핵심 포인트</h2>')
-    expect(html).not.toContain('>다음 단계</h2>')
+    for (const t of ['배포 일정을 확정했다.', '금요일에 배포한다', '릴리스 노트 작성 (김철수)', '핫픽스 담당', '배포 일정']) {
+      expect(html).toContain(t)
+    }
+    expect(html).toContain('type="checkbox"')
+    for (const t of ['금요일 배포 제안', '배포 · QA', '12:34', '02:05', '01:05', '전사 전문</button>']) {
+      expect(html).not.toContain(t)
+    }
   })
 
-  it('구버전 요약은 핵심 포인트·다음 단계를 그리고 주제별 요약은 그리지 않는다', () => {
+  it('구버전 요약은 다음 단계를 그리고 핵심 포인트는 그리지 않는다. 할 일로 옮긴 액션아이템은 체크한다', () => {
     detail.summary = {
       ...BASE,
       tldr: '예전 요약',
@@ -96,13 +93,16 @@ describe('MeetingNoteDoc 요약 섹션', () => {
       next_steps: ['다음 D']
     }
     const html = renderToStaticMarkup(<MeetingNoteDoc />)
-    for (const t of ['예전 요약', '핵심 A', '결정 B', '액션 C', '이영희 · 2026-11-30', '다음 D', '☑']) {
+    for (const t of ['예전 요약', '결정 B', '액션 C (이영희 · 2026-11-30)', '다음 D', 'checked=""']) {
       expect(html).toContain(t)
     }
-    expect(html).not.toContain('>주제별 요약</h2>')
-    expect(html).not.toContain('>키워드</h2>')
+    expect(html).not.toContain('핵심 A')
+    expect(html).not.toContain('>다룬 주제</h2>')
     expect(html).not.toContain('>미결 질문</h2>')
-    expect(html.indexOf('>핵심 포인트</h2>')).toBeLessThan(html.indexOf('>결정사항</h2>'))
-    expect(html.indexOf('>액션아이템</h2>')).toBeLessThan(html.indexOf('>다음 단계</h2>'))
+  })
+
+  it('요약이 없으면 안내 문구를 그린다', () => {
+    const html = renderToStaticMarkup(<MeetingNoteDoc />)
+    expect(html).toContain('요약이 없습니다')
   })
 })

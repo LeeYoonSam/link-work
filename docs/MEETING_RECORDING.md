@@ -669,7 +669,7 @@ components/recording/
 
 ## 10. 회의록 메뉴
 
-요약까지 끝난 회의(`meetings.status='summarized'`)를 사이드바 "회의록"(ViewId `notes`)에서 문서처럼 목록·검색·열람하고 Markdown으로 복사·저장한다. 새 테이블은 없다. `meetings` + `meeting_summaries`(1:1) 조인과 `meeting_segments`·`meeting_attendees`·`meeting_members`·`meeting_marks`만 읽는다(읽기 전용).
+요약까지 끝난 회의(`meetings.status='summarized'`)를 사이드바 "회의록"(ViewId `notes`)에서 목록·검색하고, 간소화 문서로 열람하고, Markdown으로 복사·저장한다. 새 테이블은 없다. `meetings` + `meeting_summaries`(1:1) 조인과 `meeting_segments`·`meeting_attendees`·`meeting_members`·`meeting_marks`만 읽는다(읽기 전용).
 
 - 파일: `src/main/services/meeting-notes.ts`(순수 함수 `buildMeetingNoteMarkdown`, `countActionItems`, `escapeLike`, `parseJsonArray`, 요약 읽기 정규화 `parseTextItems`·`parseTopics`·`parseKeywords`, 컷편집용 `remapSummaryTimes`, 발화 점유율 `computeTalkShare`), `src/main/ipc/meeting-notes.ipc.ts`, 렌더러 `components/notes/`(`MeetingNotesView`·`MeetingNoteList`·`MeetingNoteDoc`)와 `stores/meetingNotesStore.ts`.
 - IPC (preload `window.api.meetingNotes`):
@@ -683,11 +683,13 @@ components/recording/
 - 요약 읽기 정규화: 저장된 JSON은 요약 시점의 형식을 그대로 담으므로, 읽는 쪽(`recording.ipc.ts`의 `mapSummary`, `meetingNotes:markdown`)은 `parseTextItems`(문자열과 `{text, at_ms}` 혼재 → `{text, at_ms}`), `parseTopics`, `parseKeywords`로 한 형태로 맞춘다. 컬럼이 NULL이거나 JSON이 깨졌으면 빈 배열이다.
 - 검색 범위(부분 일치 LIKE, OR): `m.title`, `s.tldr`, `s.key_points`, `s.decisions`, `s.action_items`, `s.next_steps`, `s.topics`, `s.open_questions`, `s.keywords`, 그리고 전사 `meeting_segments.text`(EXISTS 서브쿼리). JSON 컬럼은 직렬화 문자열 그대로 검색한다.
 - `MeetingNoteItem` 파생 값: `key_point_count`, `decision_count`, `action_item_count`(각 JSON 배열 길이), `open_action_count`(`todo_id`가 없는 액션아이템 수), `attendee_names`(정렬은 `listAttendees`와 같다).
-- Markdown 구조: `# 제목` → 메타 줄(일시·길이·참석자) → `## 키워드`(`a · b · c` 한 줄), `## TL;DR`, `## 핵심 포인트`(구버전 요약만), `## 결정사항`, `## 액션아이템`(`- [ ]`/`- [x]`=할 일로 옮김, 담당·기한), `## 미결 질문`, `## 다음 단계`(구버전 요약만), `## 주제별 요약`(`### n. 제목 [mm:ss]` + 포인트 불릿) → `## 내 메모`, `## 발화 점유율` → 마지막 `## 전사`(`[mm:ss] **화자**: 텍스트`). 빈 섹션은 생략한다.
+- 전체 Markdown 구조(`meetingNotes:markdown`): `# 제목` → 메타 줄(일시·길이·참석자) → `## 키워드`(`a · b · c` 한 줄), `## TL;DR`, `## 핵심 포인트`(구버전 요약만), `## 결정사항`, `## 액션아이템`(`- [ ]`/`- [x]`=할 일로 옮김, 담당·기한), `## 미결 질문`, `## 다음 단계`(구버전 요약만), `## 주제별 요약`(`### n. 제목 [mm:ss]` + 포인트 불릿) → `## 내 메모`, `## 발화 점유율` → 마지막 `## 전사`(`[mm:ss] **화자**: 텍스트`). 빈 섹션은 생략한다.
   - `## 내 메모`: 메모를 `at_ms` 순으로 `- [mm:ss] 메모`(북마크는 `(북마크)`) 한 줄씩 쓴다.
   - `## 발화 점유율`: 화자가 있는 줄이 2개 이상일 때만 넣는다. 줄은 `- 이름: mm:ss (n%) · 발언 k회`다. 규칙(`computeTalkShare`, 렌더러 `utils/talkShare.ts`와 같은 규칙·같은 테스트 표): 길이 0인 세그먼트는 무시하고, 발화 시간은 세그먼트 길이(`end_ms − start_ms`) 합, 발언 횟수는 시간순으로 같은 화자가 이어진 묶음 수다. 비율은 최대 나머지 방식으로 합을 정확히 100으로 맞춘다. 줄은 발화 시간 내림차순(같으면 화자 순서)이고, 화자 없는 세그먼트는 `미지정` 줄로 맨 뒤에 둔다. 컷 구간은 따로 빼지 않는다. 결정사항·액션아이템·미결 질문·주제 제목은 시각이 있으면 끝에 전사 섹션과 같은 표기의 ` [mm:ss]`를 붙이고, 없으면 붙이지 않는다. 구버전 요약(새 필드 없음)의 출력은 새 필드가 생기기 전과 같다.
-- 회의록 문서 화면(`MeetingNoteDoc`)은 요약 섹션과 전사를 같은 순서로 그리고(`## 내 메모`·`## 발화 점유율`은 Markdown 내보내기에만 있다), 시각은 회색 `mm:ss` 텍스트로만 보인다(오디오 없음). 상세 화면의 요약 탭(`SummaryPanel`)은 시각을 버튼으로 그려 누르면 그 시점부터 재생한다. 키워드 칩은 표시 전용이다.
-- 문서 화면의 [Markdown 복사]는 클립보드에, 저장은 `export:saveMarkdown`(저장 대화상자)으로 파일에 쓴다.
+- 회의록 문서 화면(`MeetingNoteDoc`)은 빠르게 훑는 간소화 문서다. 저장된 요약에서 골라 만들고 AI를 다시 부르지 않는다. 렌더러 순수 함수 `buildMeetingBriefBody`(`src/renderer/src/utils/meetingBrief.ts`)가 Markdown을 만들고 `MarkdownContent`가 그린다.
+  - 구획 순서: `## 결론`(`tldr` 문장) → `## 결정사항` → `## 액션아이템`(`- [ ]`/`- [x]`=할 일로 옮김, 뒤에 `(담당 · 기한)`) → `## 미결 질문` → `## 다룬 주제`(주제 제목만) → `## 다음 단계`(구버전 요약만). 내용이 없는 구획은 넣지 않는다.
+  - 넣지 않는 것: 키워드, 주제별 포인트, 구버전 요약의 핵심 포인트, 근거 시각, 전사, 내 메모, 발화 점유율. 이 내용은 상세 화면의 요약 탭(`SummaryPanel`)과 전체 Markdown 내보내기에 있다. 문서 아래 안내 줄의 [녹음에서 열기]가 그 회의의 상세 화면을 연다. `SummaryPanel`은 시각을 버튼으로 그려 누르면 그 시점부터 재생한다.
+- 문서 화면의 [요약 복사]는 화면에 보이는 간소화 문서(`# 제목` → 메타 줄 → 본문, `buildMeetingBriefMarkdown`)를 클립보드에 쓴다. [전체 .md 내보내기]는 위 Markdown 구조의 전체 문서(`meetingNotes:markdown`)를 `export:saveMarkdown`(저장 대화상자)으로 파일에 쓴다.
 
 ## 11. 무음 컷편집 (audio compaction)
 
