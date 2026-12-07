@@ -31,7 +31,7 @@ interface ReassignOutcome {
   changed: number
 }
 
-const SCOPES: ReassignScope[] = ['one', 'forward', 'all']
+const SCOPES: ReassignScope[] = ['one', 'run', 'forward', 'all']
 // 미지정 화자(발화 점유율 막대·점) 색
 const UNASSIGNED_COLOR = '#9CA3AF'
 
@@ -423,7 +423,7 @@ const SegmentRow = memo(function SegmentRow({
           {showReassign && (
             <>
               <div className="fixed inset-0 z-20" onClick={() => setShowReassign(false)} />
-              <div className="absolute z-30 left-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg py-1 min-w-[200px]">
+              <div className="absolute z-30 left-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg py-1 min-w-[288px]">
                 {/* 바꿀 범위 */}
                 <div className="px-2 pt-1 pb-1.5 border-b border-gray-100 mb-1 space-y-1">
                   <div className="flex gap-1" role="group" aria-label="바꿀 범위">

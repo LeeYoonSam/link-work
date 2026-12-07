@@ -19,6 +19,19 @@ describe('planReassignIds', () => {
     expect(planReassignIds(segs, 3, 'forward')).toEqual([3, 5])
   })
 
+  it('run 은 기준부터 다른 화자가 나오기 전까지', () => {
+    const run = [
+      { id: 1, start_ms: 0, sort_order: 0, speaker_id: 1 },
+      { id: 2, start_ms: 1000, sort_order: 1, speaker_id: 1 },
+      { id: 3, start_ms: 2000, sort_order: 2, speaker_id: 1 },
+      { id: 4, start_ms: 3000, sort_order: 3, speaker_id: 2 },
+      { id: 5, start_ms: 4000, sort_order: 4, speaker_id: 1 }
+    ]
+    expect(planReassignIds(run, 2, 'run')).toEqual([2, 3])
+    expect(planReassignIds(run, 4, 'run')).toEqual([4])
+    expect(planReassignIds(segs, 3, 'run')).toEqual([3])
+  })
+
   it('all 은 같은 화자 전부', () => {
     expect(planReassignIds(segs, 3, 'all')).toEqual([1, 3, 5])
   })
@@ -46,6 +59,7 @@ describe('planReassignIds', () => {
   it('범위 이름', () => {
     expect(SCOPE_LABELS).toEqual({
       one: '이 구간만',
+      run: '이어진 발언',
       forward: '이 구간부터',
       all: '전체'
     })

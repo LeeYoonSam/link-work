@@ -9,7 +9,7 @@
 - **녹음 소스**: 마이크 + 시스템 오디오. 녹음은 **마이크=L / 시스템=R 스테레오**로 받고, 저장할 때 전사용 16kHz mono WAV와 L/R 에너지 envelope(`<id>.channels.json`, 100ms hop)로 나눈다. 원본 스테레오는 남지 않는다. envelope로 모델 없이도 2화자(나/상대)를 얻는다.
 - **화자 분리**: 다자 자동 분리 + **수동 보정**. `sherpa-onnx-node`의 화자 임베딩 모델(CAM++)만 쓰고, 클러스터링은 앱이 직접 한다(§5-3). 네이티브 입력은 호출당 2.25초 이하로 제한한다(배포 Electron 크래시 회피).
 - **목소리 등록**: 화자에 구성원 이름을 지정하면 그 화자의 목소리 임베딩을 구성원 표본으로 저장하고, 다음 회의부터 같은 목소리를 자동으로 그 구성원으로 지정·제안한다(§5-4). 등록 전에 처리한 지난 회의에도 다시 찾기(Rematch)로 적용한다. 표본은 로컬 DB에만 둔다.
-- **범위**: 녹음(녹음 중 메모·북마크) → 전사 → 시간대별 타임라인(발화 점유율, 화자 교정 범위 3단계) → AI 요약(요약 형식 4종 자동 선택, 자동 제목, 키워드·TL;DR·결정사항·액션아이템·미결 질문·주제별 요약) → 액션아이템을 할 일로 등록. 녹음 종류는 회의 하나다(면접 같은 별도 종류는 없다). AI 대화에서 여러 회의의 기록을 검색해 질문할 수 있다(§6-3).
+- **범위**: 녹음(녹음 중 메모·북마크) → 전사 → 시간대별 타임라인(발화 점유율, 화자 교정 범위 4단계) → AI 요약(요약 형식 4종 자동 선택, 자동 제목, 키워드·TL;DR·결정사항·액션아이템·미결 질문·주제별 요약) → 액션아이템을 할 일로 등록. 녹음 종류는 회의 하나다(면접 같은 별도 종류는 없다). AI 대화에서 여러 회의의 기록을 검색해 질문할 수 있다(§6-3).
 - **AI 요약**: Claude Code 구독 로그인(`query()`, 모델 `SUMMARY_MODEL` = `claude-opus-5-5`)을 쓴다. 추가 과금이 없다. 오디오는 외부로 보내지 않고 전사 텍스트만 보낸다.
 
 ## 1. 아키텍처 개요
@@ -287,7 +287,7 @@ interface MeetingMark {       // meeting_marks 행
   updated_at: string
 }
 
-type ReassignScope = 'one' | 'forward' | 'all'
+type ReassignScope = 'one' | 'run' | 'forward' | 'all'
 interface ReassignResult { success: boolean; changed: number; merged: boolean; error?: string }
 
 interface RematchOptions { meetingIds?: number[]; memberIds?: number[] }
@@ -343,7 +343,7 @@ interface RecordingStreamEvent {
 | `recording:enrollSpeakerVoice` | `speakerId` | `{success, error?, member_id?, enrolled?, created?}` (목소리가 없거나 발화 20초 미만이면 구성원을 만들기 전에 `success:false`, "발화가 짧아 목소리를 등록할 수 없습니다(20초 이상 필요).". 이름이 구성원이 아니면 그 이름으로 구성원을 만든 뒤 등록) |
 | `recording:confirmSpeakerMatch` | `speakerId` | `{success, error?, member_id?, enrolled?}` (`auto`/`suggested` → `manual`, 이름 확정, 표본 등록. 발화가 20초 미만이어도 확정·이름 지정은 하고 `enrolled:false`) |
 | `recording:rejectSpeakerMatch` | `speakerId` | `{success}` (연결된 구성원이 없으면 `false`. 거절 목록에 추가, 연결 해제, `auto`였으면 이름을 비움, 그 화자의 표본 삭제) |
-| `recording:reassignSegment` | `segmentId, speakerId \| null, scope?` | `ReassignResult` `{success, changed, merged, error?}` (`scope`: `one`(기본, 알 수 없는 값도 `one`) / `forward` / `all`, §5-4. 바꾼 발언은 `speaker_corrected=1`. 대상 화자가 다른 회의 소속이면 `success:false`. 이미 그 화자면 `changed:0`. `all`이고 원래 화자와 대상 화자가 모두 있으면 `recording:mergeSpeakers`와 같은 병합을 하고 `merged:true`) |
+| `recording:reassignSegment` | `segmentId, speakerId \| null, scope?` | `ReassignResult` `{success, changed, merged, error?}` (`scope`: `one`(기본, 알 수 없는 값도 `one`) / `run` / `forward` / `all`, §5-4. 바꾼 발언은 `speaker_corrected=1`. 대상 화자가 다른 회의 소속이면 `success:false`. 이미 그 화자면 `changed:0`. `all`이고 원래 화자와 대상 화자가 모두 있으면 `recording:mergeSpeakers`와 같은 병합을 하고 `merged:true`) |
 | `recording:updateSegmentText` | `segmentId, text` | `{success}` (`text_corrected=1`) |
 | `recording:addSpeaker` | `meetingId, name` | `{success, id?, existed?, error?}` (같은 이름이 있으면 그 화자를 쓴다) |
 | `recording:mergeSpeakers` | `meetingId, from, into` | `{success, error?}` (`speaker-correction.ts` `mergeSpeakersInMeeting`. 같은 회의의 서로 다른 화자가 아니면 `success:false`, "같은 회의의 서로 다른 화자만 합칠 수 있습니다.". 한 트랜잭션에서 목소리를 합치고(§5-4) `from`의 세그먼트를 `into`로 옮기며 `speaker_corrected=1`로 표시하고 `from` 행을 지운다) |
@@ -458,7 +458,7 @@ interface VadAdapter {
   2. `smoothNeighbors`: 같은 세그먼트 안 앞뒤 1개 창과 평균한 뒤 L2 정규화한다(1.5초 창의 잡음 완화).
   3. `ahcAverageLinkage`: 코사인 거리(1 − cos), average linkage, NN-chain O(n²) AHC. `cutByThreshold(CUT_THRESHOLD = 0.5)`로 자른다 — 거리 임계값이라 **클수록 화자 수가 줄어든다**.
   4. **자동 모드**: centroid 반복 병합(가장 닮은 쌍의 코사인이 0.72(`MERGE_COS`) 이상인 동안 그 쌍만 병합하고 centroid를 다시 계산) → 소수 클러스터(누적 발화 `max(15초, 전체의 2%)`(`MINOR_SEC`·`MINOR_RATIO`) 미만)의 창을 가장 가까운 주요 centroid로 재할당 → 다시 반복 병합 → 상한 10명(`MAX_AUTO_SPEAKERS`, 넘으면 가장 닮은 쌍부터 더 병합).
-  5. **지정 모드**(참석 인원 N): 임계값 컷 결과가 이미 N개 미만이면 `cutByCount(N)`으로 덴드로그램을 N개로 자르고 끝낸다. 아니면 코사인 0.8(`SURE_MERGE_COS`) 이상인 쌍만 먼저 병합하고(N개 아래로는 내려가지 않는다), 그 뒤 N개가 될 때까지 주요 클러스터가 N개 이상이면 가장 작은 소수 조각을 가장 가까운 클러스터로 재할당하고, 아니면 가장 닮은 쌍을 병합한다.
+  5. **지정 모드**(참석 인원 N): 임계값 컷 결과가 이미 N개 미만이면 `cutByCount(N)`으로 덴드로그램을 N개로 자르고 끝낸다. 아니면 코사인 0.8(`SURE_MERGE_COS`) 이상인 쌍만 먼저 병합하고(N개 아래로는 내려가지 않는다), 그 뒤 N개가 될 때까지 가장 작은 클러스터가 소수 조각이면 그 창들을 가장 가까운 다른 클러스터로 재할당하고, 소수 조각이 없으면 가장 닮은 쌍을 병합한다. 주요 클러스터가 N개보다 적어도 조각부터 없앤다 — 닮은 쌍을 먼저 합치면 주요 화자끼리 합쳐져 한 화자가 거의 전부를 차지하고 조각만 화자로 남는다.
   6. **대용량 가드**: 창이 4000개(`MAX_CLUSTER_WINDOWS`)를 넘으면 균등 추출한 4000개로 3~5단계를 돌리고(가중치는 n/4000배로 늘려 소수 기준이 전체 녹음 기준을 유지), 나머지 창은 가장 가까운 centroid로 붙인다(거리 행렬 ≤64MB). 결과는 결정적이다(같은 입력 → 같은 결과).
   7. `buildTurns(windows, labels)`(`turn-build.ts`): 겹친 창의 경계는 중점으로 나누고 인접한 같은 라벨을 합쳐 turns를 만든다.
   8. 산출: turns + 화자별 목소리 `{speaker_key, embedding(L2, 192차원), speech_ms}`(§5-4). `speech_ms`는 후처리 전 turns 길이 합이다.
@@ -483,7 +483,7 @@ interface VadAdapter {
   | 51 (다인) | 61.5분 | 1079 | 3726 | 2.24초 | 187 | 4 | 40.8초 |
 
   처리 시간은 임베딩이 대부분이고 창당 약 10ms다. 컷 직후의 조각 클러스터는 병합·재할당이 정리한다. 1on1 5건은 모두 2명으로 나뉜다. 다인 회의(51)는 정답 화자 수를 몰라 2~8명 범위만 확인한다.
-- **실측 회귀**(`scripts/diar-regress.mjs`, `npm run check:diar`): 앱 DB(읽기 전용)의 세그먼트와 녹음 파일로 `out/main/diarization-cli.js`(electron 모듈을 쓰지 않는 cli 엔트리, `--audio --segments --model [--num N] [--emit-segments 1] [--chunk N]`, stdout 마지막 줄 JSON. `--emit-segments 1`이면 결과에 세그먼트별 화자 `segments:[{start_ms, end_ms, speaker}]`를 더한다. speaker 는 후처리 뒤 `assignSpeaker`가 붙인 키다. `0`이나 빈 값이면 끈다. `--chunk N`이면 창 임베딩을 N개씩 같은 cli 자식 프로세스(내부 인자 `--embed-range a:b`)에 나눠 뽑고 클러스터링은 부모가 한다. 임베딩 값은 나누지 않을 때와 같고 결과 끝에 `chunks`(자식 수)가 붙는다)를 배포 Electron 런타임(`ELECTRON_RUN_AS_NODE=1`)에서 회의별로 돌린다. cli의 최종 화자 수는 앱과 같은 후처리(`resolvePostprocessOptions({adapter:'sherpa'})` → `postprocessTurns` → 세그먼트별 `assignSpeaker`) 뒤의 고유 화자 수다. sherpa 모듈은 `LINKWORK_SHERPA_MODULE` → 일반 해석 → 배포 앱 `app.asar` 안 순서로 찾는다. 경로는 `LINKWORK_ELECTRON`·`LINKWORK_DIAR_CLI`·`LINKWORK_USERDATA`로 바꾼다. 단언: 회의 53·50·40·45·46 최종 화자 2명, 회의 51 2~8명이고 180초 이내, 모든 실행의 최대 창 ≤2.25초, 회의 50의 화자 목소리를 프로필로 회의 53의 두 주요 화자가 각각 서로 다른 50번 화자와 코사인 ≥0.70(최적 1:1)이고 교차 쌍 ≤0.62. 실패하면 종료 코드 1, 녹음·DB·Electron·cli·모델이 없으면 2. `--only 53,50`으로 일부만 돌린다. 녹음은 사용자 데이터라 이 회귀는 이 Mac에서만 돈다.
+- **실측 회귀**(`scripts/diar-regress.mjs`, `npm run check:diar`): 앱 DB(읽기 전용)의 세그먼트와 녹음 파일로 `out/main/diarization-cli.js`(electron 모듈을 쓰지 않는 cli 엔트리, `--audio --segments --model [--num N] [--emit-segments 1] [--chunk N]`, stdout 마지막 줄 JSON. `--emit-segments 1`이면 결과에 세그먼트별 화자 `segments:[{start_ms, end_ms, speaker}]`를 더한다. speaker 는 후처리 뒤 `assignSpeaker`가 붙인 키다. `0`이나 빈 값이면 끈다. `--chunk N`이면 창 임베딩을 N개씩 같은 cli 자식 프로세스(내부 인자 `--embed-range a:b`)에 나눠 뽑고 클러스터링은 부모가 한다. 임베딩 값은 나누지 않을 때와 같고 결과 끝에 `chunks`(자식 수)가 붙는다)를 배포 Electron 런타임(`ELECTRON_RUN_AS_NODE=1`)에서 회의별로 돌린다. cli의 최종 화자 수는 앱과 같은 후처리(`resolvePostprocessOptions({adapter:'sherpa'})` → `postprocessTurns` → 세그먼트별 `assignSpeaker`) 뒤의 고유 화자 수다. sherpa 모듈은 `LINKWORK_SHERPA_MODULE` → 일반 해석 → 배포 앱 `app.asar` 안 순서로 찾는다. 경로는 `LINKWORK_ELECTRON`·`LINKWORK_DIAR_CLI`·`LINKWORK_USERDATA`로 바꾼다. 단언: 회의 53·50·40·45·46 최종 화자 2명, 회의 51 2~8명이고 180초 이내, 회의 61은 9명을 지정해(`CASES`의 `num`) 최종 화자 9명이고 가장 많이 말한 화자의 발화 시간 비율이 0.6 이하(`maxTopShare`, 후처리 전 화자 목소리의 `speech_ms` 기준, 지정 인원에서 한 화자로 뭉치는 회귀를 잡는다. `--num`을 주면 이 비율은 판정하지 않는다), 모든 실행의 최대 창 ≤2.25초, 회의 50의 화자 목소리를 프로필로 회의 53의 두 주요 화자가 각각 서로 다른 50번 화자와 코사인 ≥0.70(최적 1:1)이고 교차 쌍 ≤0.62. 실패하면 종료 코드 1, 녹음·DB·Electron·cli·모델이 없으면 2. `--only 53,50`으로 일부만 돌린다. 녹음은 사용자 데이터라 이 회귀는 이 Mac에서만 돈다.
   - 평가용 옵션: `--model <onnx>`(다른 임베딩 모델로 돌린다. 기본 모델이 아니면 회의 간 목소리 매칭 단언은 참고로만 출력하고 판정에서 뺀다. 화자 수·창 길이·처리 시간 단언은 그대로 판정한다), `--tag <이름>`(가설 파일 이름의 모델 태그, 기본은 앱 모델 `campplus` 또는 모델 파일명), `--num N`(화자 수 고정), `--dump-hyp <dir>`(cli를 `--emit-segments 1`로 돌려 회의마다 `hyp_<id>_<tag>.json`(SegLST)과 `stats_<id>_<tag>.json`(화자 수·창·처리 시간·목소리)을 쓴다. 이때 `--only`에 기대값이 없는 회의도 화자 수 단언 없이 돈다), `--chunk N`(cli `--chunk N`으로 넘긴다. 기본 0은 앱과 같은 단일 프로세스 경로).
   - 네이티브 메모리: sherpa-onnx-node 1.13.3은 창(스트림)마다 받은 네이티브 메모리를 돌려주지 않는다(GC를 강제하거나 이벤트 루프에 양보해도, 추출기를 다시 만들어도 회수되지 않고 프로세스가 끝나야 회수된다). 그래서 한 프로세스의 RSS가 창 수에 비례해 는다(CAM++ 실측 약 1.4MB/창, ERes2NetV2 약 8MB/창). 앱은 위의 청크 직렬 워커로 프로세스당 창 수를 300개로 묶는다. 회의 51(3,726창)은 embed 워커 13개를 띄우고, 워커 하나의 최대 RSS는 약 1.2~1.25GB다. 큰 후보 모델을 긴 회의에 돌리는 평가는 cli `--chunk`로 같은 방식을 쓴다.
 - **메모리 실측**(`scripts/diar-mem.mjs`, `npm run check:diar-mem` = `--id 51 --chunk 300 --max-rss-mb 2048`): 빌드 엔트리 `out/main/diarization-mem-probe.js`(`diarization/mem-probe.ts`, 창 없는 Electron main)가 앱과 같은 `runChunkedDiarization` + `utilityProcess` 워커로 돈다. 스크립트는 node_modules의 Electron으로 probe를 띄우고 250ms마다 `ps`로 probe를 루트로 하는 프로세스 트리의 RSS 합을 재 최대값이 상한(2,048MB) 이하인지 판정한다. 워커가 잰 최대 RSS도 함께 보고한다. `--chunk 0`이면 창 전체를 워커 하나에 넣는다(청크 없는 메모리 특성 비교용). `--compare-cli`는 단일 프로세스 cli(`diarization-cli.js`, 청크 없음)를 함께 돌려 세그먼트 `(start_ms, end_ms, speaker)` 완전 일치, 목소리 개수·`speaker_key` 일치, 임베딩 최대 절대 차 ≤1e-6을 확인한다. 종료 코드 0=통과, 1=초과·불일치·실행 실패, 2=준비물(DB·녹음·모델·out 빌드) 없음. 녹음은 사용자 데이터라 이 Mac에서만 돈다.
@@ -510,11 +510,12 @@ interface VadAdapter {
   - **자동 지정은 표본으로 등록하지 않는다.** 사용자가 [맞음] 버튼(`recording:confirmSpeakerMatch`)을 눌러야 `manual`이 되고 표본이 생긴다(발화 20초 미만이면 확정·이름 지정만 하고 표본은 만들지 않는다). [이 사람 아님] 버튼(`recording:rejectSpeakerMatch`)은 거절 목록에 넣고 연결을 끊는다.
   - **재처리 승계**: `planSpeakerCarryover`가 옛 화자를 이어받은 새 화자는 옛 행의 `rejected_member_ids`를 이어받는다. 승계한 이름이 구성원 이름이면 그 구성원에 연결한다 — 옛 연결이 같은 구성원의 `auto`였으면 `auto`와 점수를 그대로 두고(사용자가 확정하지 않았다), 아니면 `manual`로 연결하고 이 회의에서 온 그 구성원의 표본을 새 centroid로 바꾼다. 새 centroid가 없거나 발화 20초 미만이면 옛 표본을 그대로 두고 출처 `speaker_key`만 새 화자 키로 옮긴다. 승계한 이름이 구성원이 아니면 연결하지 않는다.
   - **수동 병합**(`recording:mergeSpeakers` → `speaker-correction.ts` `mergeSpeakersInMeeting` → `mergeSpeakerVoices`, 같은 회의의 서로 다른 두 화자만): 두 화자의 centroid를 `speech_ms` 가중 평균해 남는 화자에 두고, 없어지는 화자에서 온 표본은 지운다. 남는 화자가 `manual`로 연결돼 있으면 합친 centroid로 표본을 갱신한다.
-  - **화자 교정 범위**(`recording:reassignSegment` → `speaker-correction.ts` `reassignSegments`): 발언 하나를 기준으로 범위 3단계를 고른다. 범위 계산은 순수 함수 `planReassign`이다(렌더러 `utils/speakerScope.ts`의 `planReassignIds`가 같은 규칙으로 안내 문구의 발언 수를 센다). 정렬은 `(start_ms, sort_order, id)`이고, 화자 없음(`NULL`)끼리도 같은 화자로 본다.
+  - **화자 교정 범위**(`recording:reassignSegment` → `speaker-correction.ts` `reassignSegments`): 발언 하나를 기준으로 범위 4단계를 고른다. 범위 계산은 순수 함수 `planReassign`이다(렌더러 `utils/speakerScope.ts`의 `planReassignIds`가 같은 규칙으로 안내 문구의 발언 수를 센다). 정렬은 `(start_ms, sort_order, id)`이고, 화자 없음(`NULL`)끼리도 같은 화자로 본다.
     - `one`(이 구간만): 그 발언만 바꾼다.
+    - `run`(이어진 발언): 기준 발언부터 다른 화자의 발언이 나오기 전까지 이어진 같은 화자의 발언을 바꾼다. 한 화자에 두 사람이 섞였을 때 한 사람이 이어서 말한 묶음을 한 번에 옮긴다(회의 61을 9명으로 지정해 나눈 결과를 사용자가 고친 화자로 맞추는 조작 수가 `one`만으로 122번, `run`으로 43번이다).
     - `forward`(이 구간부터): 기준 발언과 같은 화자의 발언 중 기준 발언과 같거나 뒤에 있는 것을 모두 바꾼다.
     - `all`(전체): 기준 발언과 같은 화자의 발언을 모두 바꾼다. 원래 화자와 대상 화자가 모두 있으면 수동 병합과 같은 경로(`mergeSpeakersInMeeting`)를 타고 원래 화자 행이 없어진다. 어느 한쪽이 화자 없음이면 발언만 옮긴다.
-    - 바뀐 발언은 모두 `speaker_corrected=1`이라 빠른 재적용이 이 지정을 보존한다. `one`·`forward`는 화자 centroid를 다시 계산하지 않는다(오디오 없이는 계산할 수 없다). 섞인 화자의 centroid는 섞인 채 남는다(§15).
+    - 바뀐 발언은 모두 `speaker_corrected=1`이라 빠른 재적용이 이 지정을 보존한다. `one`·`run`·`forward`는 화자 centroid를 다시 계산하지 않는다(오디오 없이는 계산할 수 없다). 섞인 화자의 centroid는 섞인 채 남는다(§15).
   - **다시 찾기(Rematch, `planRematch`·`applyRematch`)**: 지금 등록된 구성원 목소리로 지난 회의의 이름 없는 화자를 다시 매칭한다. 매칭 규칙은 자동 매칭의 `planVoiceMatches`를 그대로 쓴다.
     - 대상 회의: `status`가 `transcribed`·`summarized`(`meetingIds`를 주면 그 안), `started_at` 내림차순.
     - 대상 화자: 목소리 centroid가 있고, 이름(`display_name`)이 비어 있고, `member_source`가 NULL 또는 `suggested`인 화자. 대상이 아닌 화자에 연결된 구성원은 그 회의의 후보에서 뺀다. 참석자가 지정된 회의는 참석자로 좁히고, 화자별 `rejected_member_ids`를 지킨다.
@@ -598,7 +599,7 @@ stores/recordingStore.ts       # 목록/상세/처리 상태/스트림 구독, �
 stores/recognitionAidsStore.ts # 용어집·구성원 CRUD, 구성원별 목소리 표본 요약 (§12), 다시 찾기 previewRematch·applyRematch
 utils/audio.ts                 # blobToWav16kMono, 채널 에너지 추출
 utils/processing-progress.ts   # phase 가중치로 전체 진행률 계산 (§11)
-utils/speakerScope.ts          # planReassignIds·SCOPE_LABELS — 화자 교정 범위(main planReassign 과 같은 규칙)
+utils/speakerScope.ts          # planReassignIds·SCOPE_LABELS — 화자 교정 범위 4단계(main planReassign 과 같은 규칙)
 utils/talkShare.ts             # computeTalkShare·formatTalkMs — 발화 점유율(main meeting-notes.ts 와 같은 규칙·같은 테스트 표)
 utils/assignMarksToTopics.ts   # 메모를 요약 주제 구간에 배정
 utils/speakerCountPrompt.ts    # 상세 화면 참석 인원 확인 배너 노출 조건
@@ -648,7 +649,7 @@ components/recording/
 
 **타임라인 탭**(`SpeakerTimeline`):
 - **발화 점유율**: 화자별 발화 시간(세그먼트 길이 합), 비율, 발언 횟수(같은 화자가 이어진 묶음 수)를 막대와 줄로 보인다. 규칙은 §10의 Markdown과 같다(`computeTalkShare`).
-- **화자 교정 범위**: 화자 칩을 누르면 드롭다운 위에 [이 구간만] [이 구간부터] [전체] 범위 버튼과 "<화자> 발언 N개를 바꿉니다" 안내가 있다(열 때마다 `이 구간만`). 대상 화자(또는 새 화자 즉석 추가)를 고르면 `recording:reassignSegment(segmentId, speakerId, scope)`를 부르고 상세를 새로 읽는다. `전체`에서 두 화자가 모두 있으면 화자 병합이 된다는 표시가 붙는다.
+- **화자 교정 범위**: 화자 칩을 누르면 드롭다운 위에 [이 구간만] [이어진 발언] [이 구간부터] [전체] 범위 버튼과 "<화자> 발언 N개를 바꿉니다" 안내가 있다(열 때마다 `이 구간만`). 대상 화자(또는 새 화자 즉석 추가)를 고르면 `recording:reassignSegment(segmentId, speakerId, scope)`를 부르고 상세를 새로 읽는다. `전체`에서 두 화자가 모두 있으면 화자 병합이 된다는 표시가 붙는다.
 
 **다시 찾기(Rematch) 진입점 3곳**: ① 화자 탭(`SpeakerEditor`): 목소리가 있는데 이름이 빈 화자가 있으면(`shouldOfferRematch`) [등록된 목소리로 다시 찾기], 그 회의만(`meetingIds: [id]`). ② 인식 보조 > 구성원: [등록된 목소리로 지난 회의 다시 찾기], 전체(표본이 있는 구성원이 하나도 없으면 비활성). ③ 구성원 행: [지난 회의에서 찾기], 그 구성원만(`memberIds: [id]`). 세 곳 모두 `RematchDialog`가 미리 보기(회의 수·화자 수·자동·제안 수, 회의별 화자 → 구성원 목록)를 보이고 [적용]을 누르면 적용한다. 안내 문구는 "자동 지정은 이름까지 붙이고, 제안은 화자 탭에서 확인을 기다립니다. 목소리 표본은 새로 만들지 않습니다. 이미 만든 요약의 화자 이름은 요약을 다시 만들면 반영됩니다."다. 적용 뒤 구성원 목록을 다시 읽고 열린 회의를 새로 읽는다.
 
@@ -784,6 +785,7 @@ components/recording/
 - **겹침 발화**: 창 하나에 화자 한 명만 배정한다. 두 사람이 동시에 말한 구간은 한쪽으로 간다.
 - **세그먼트 안 화자 교대**: 창은 STT 세그먼트 안에만 깔고 귀속은 세그먼트 단위다. 한 세그먼트 안에서 화자가 바뀌면 한 명으로 귀속된다(세그먼트를 짧게 자르는 것으로 완화, §5-1).
 - **채널·2-스테이지 경로의 목소리**: `mic+system` 채널 분리와 2-스테이지 경로는 centroid를 내지 않아 목소리 매칭·등록이 되지 않는다.
-- **범위 교정과 centroid**: `recording:reassignSegment`의 `one`·`forward` 범위로 화자를 바꿔도 화자 centroid는 갱신하지 않는다. 화자 병합(`all` 범위의 병합 포함)만 centroid를 합친다. 정확한 centroid가 필요하면 참석 인원을 지정해 다시 나눈다.
+- **범위 교정과 centroid**: `recording:reassignSegment`의 `one`·`run`·`forward` 범위로 화자를 바꿔도 화자 centroid는 갱신하지 않는다. 화자 병합(`all` 범위의 병합 포함)만 centroid를 합친다. 정확한 centroid가 필요하면 참석 인원을 지정해 다시 나눈다.
 - **다인 회의 화자 수**: 3명 이상 회의에서 자동 추정 화자 수가 실제와 다를 수 있다. 참석 인원을 지정하면(녹음 시작 화면, 종료 시 확인, 상세 화면의 확인 배너·재분리 메뉴 — 모두 `recording:setExpectedSpeakers`) 그 수로 정확히 나눈다 — 다인 회의는 지정을 권장한다.
-- **정확도 근거**: 정답 화자 라벨이 있는 녹음은 1on1(2명)뿐이다. 다인 회의의 화자 수·귀속 정확도는 측정하지 못했다.
+- **닮은 목소리**: 목소리가 아주 닮은 두 사람은 한 화자로 합쳐진다. 회의 61(9명)에서 두 사람의 centroid 코사인이 0.90이었고, 그 화자의 발언을 목소리로 둘로 다시 나눠도 일치율이 0.64(전부 한 사람으로 둘 때 0.60)라 자동으로는 가르지 못한다. 화자 교정의 `이어진 발언` 범위로 손으로 나눈다(§5-4).
+- **정확도 근거**: 정답 화자 라벨이 있는 녹음은 1on1(2명)과, 사용자가 화자를 손으로 고친 9명 회의(61) 1건이다. 회의 61을 9명으로 지정하면 발화 시간 기준 일치율이 0.81이다. 그 밖의 다인 회의는 화자 수·귀속 정확도를 측정하지 못했다.

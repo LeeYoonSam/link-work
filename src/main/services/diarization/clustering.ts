@@ -296,9 +296,9 @@ function clusterCore(
       const m = centroids(X, w, labels)
       if (m.size <= target) break
       const e = [...m.entries()].sort((a, b) => a[1].w - b[1].w)
-      const majors = e.filter(([, c]) => c.w >= minor).length
-      if (majors >= target && e[0][1].w < minor) {
-        // 가장 작은 소수 조각을 가장 가까운 다른 클러스터로.
+      if (e[0][1].w < minor) {
+        // 가장 작은 소수 조각을 가장 가까운 다른 클러스터로. 주요 클러스터가 목표보다 적어도 조각부터 없앤다 —
+        // 닮은 쌍을 먼저 합치면 주요 화자끼리 합쳐지고 조각만 화자로 남는다.
         const k0 = e[0][0]
         const others = e.filter(([k]) => k !== k0)
         for (let i = 0; i < n; i++) if (labels[i] === k0) labels[i] = nearest(X[i], others)

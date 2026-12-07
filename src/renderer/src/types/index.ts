@@ -525,8 +525,8 @@ export interface MeetingMark {
   updated_at: string
 }
 
-// 발언 화자 교정 범위: 이 발언만 / 이 발언부터 같은 화자 / 같은 화자 전부
-export type ReassignScope = 'one' | 'forward' | 'all'
+// 발언 화자 교정 범위: 이 발언만 / 이어진 발언 / 이 발언부터 같은 화자 / 같은 화자 전부
+export type ReassignScope = 'one' | 'run' | 'forward' | 'all'
 export interface ReassignResult {
   success: boolean
   changed: number

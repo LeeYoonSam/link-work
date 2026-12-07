@@ -44,14 +44,20 @@ const MODEL_TAGS = {
 const ELECTRON = process.env.LINKWORK_ELECTRON || '/Applications/LinkWork.app/Contents/MacOS/LinkWork'
 const CLI = resolve(REPO, process.env.LINKWORK_DIAR_CLI || 'out/main/diarization-cli.js')
 
-/** 회의별 기대값. speakers: 정확한 화자 수 또는 [min,max]. maxElapsedMs: 처리 시간 상한 */
+/**
+ * 회의별 기대값. speakers: 정확한 화자 수 또는 [min,max]. maxElapsedMs: 처리 시간 상한.
+ * num: 이 회의에 넘기는 지정 화자 수(--num 이 있으면 그 값이 우선하고 이때 maxTopShare 는 판정하지 않는다).
+ * maxTopShare: 가장 많이 말한 화자의 발화 시간 비율 상한(지정 인원에서 한 화자로 뭉치는 것을 잡는다).
+ */
 const CASES = [
   { id: 53, speakers: 2 },
   { id: 50, speakers: 2 },
   { id: 40, speakers: 2 },
   { id: 45, speakers: 2 },
   { id: 46, speakers: 2 },
-  { id: 51, speakers: [2, 8], maxElapsedMs: 180_000 }
+  { id: 51, speakers: [2, 8], maxElapsedMs: 180_000 },
+  // 9명 대면 회의. 지정 인원이 주요 화자 수보다 많을 때 큰 화자끼리 합쳐져 한 명이 99%를 차지하던 회귀를 잡는다
+  { id: 61, num: 9, speakers: 9, maxTopShare: 0.6 }
 ]
 const MAX_WINDOW_SEC = 2.25
 /** 회의 간 목소리 매칭: PROBE 회의의 두 주요 화자를 PROFILE 회의 화자와 대조 */
@@ -178,6 +184,13 @@ function checkSpeakers(expect, n) {
   return Array.isArray(expect) ? n >= expect[0] && n <= expect[1] : n === expect
 }
 
+/** 가장 많이 말한 화자의 발화 시간 비율(0~1). 발화가 없으면 1 */
+function topShare(voices) {
+  const ms = voices.map((v) => Number(v.speech_ms) || 0)
+  const total = ms.reduce((a, b) => a + b, 0)
+  return total > 0 ? Math.max(...ms) / total : 1
+}
+
 function fmtExpect(expect) {
   if (expect == null) return '-'
   return Array.isArray(expect) ? `${expect[0]}~${expect[1]}` : `=${expect}`
@@ -296,7 +309,8 @@ async function main() {
       writeFileSync(segPath, JSON.stringify(segs))
       process.stderr.write(`[check:diar] 회의 ${c.id} 실행 중 (세그먼트 ${segs.length}개, ${(c.durationMs / 60000).toFixed(1)}분)...\n`)
       const cliArgs = ['--audio', c.audio, '--segments', segPath, '--model', MODEL_PATH]
-      if (opts.num) cliArgs.push('--num', String(opts.num))
+      const num = opts.num ?? c.num
+      if (num) cliArgs.push('--num', String(num))
       if (opts.dumpHyp) cliArgs.push('--emit-segments', '1')
       if (opts.chunk > 0) cliArgs.push('--chunk', String(opts.chunk))
       const run = await runCli(cliArgs)
@@ -313,6 +327,10 @@ async function main() {
         if (!(out.maxWindowSec <= MAX_WINDOW_SEC)) r.fails.push(`maxWindowSec ${out.maxWindowSec} > ${MAX_WINDOW_SEC}`)
         if (c.maxElapsedMs && !(out.elapsedMs <= c.maxElapsedMs)) r.fails.push(`elapsedMs ${out.elapsedMs} > ${c.maxElapsedMs}`)
         if (!Array.isArray(out.voices)) r.fails.push('voices 배열이 없습니다')
+        else if (c.maxTopShare && !opts.num) {
+          const share = topShare(out.voices)
+          if (!(share <= c.maxTopShare)) r.fails.push(`최대 화자 점유율 ${share.toFixed(2)} > ${c.maxTopShare}`)
+        }
         if (opts.dumpHyp) dumpHyp(opts.dumpHyp, tag, c, out)
       }
       if (r.fails.length) failed = true

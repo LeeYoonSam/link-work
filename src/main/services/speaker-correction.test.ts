@@ -83,6 +83,11 @@ describe('planReassign', () => {
     ['forward', 6, [6]],
     ['all', 6, [2, 6]],
     ['forward', 3, [3, 7]],
+    ['run', 1, [1]],
+    ['run', 4, [4, 5]],
+    ['run', 5, [5]],
+    ['run', 2, [2]],
+    ['run', 99, []],
     ['one', 99, []],
     ['all', 99, []]
   ] as const)('%s 기준 %i → %j', (scope, id, expected) => {
@@ -92,6 +97,7 @@ describe('planReassign', () => {
   it('isReassignScope', () => {
     expect(isReassignScope('one')).toBe(true)
     expect(isReassignScope('forward')).toBe(true)
+    expect(isReassignScope('run')).toBe(true)
     expect(isReassignScope('all')).toBe(true)
     expect(isReassignScope('bogus')).toBe(false)
     expect(isReassignScope(undefined)).toBe(false)
@@ -196,6 +202,25 @@ describe('reassignSegments·mergeSpeakersInMeeting', () => {
     expect(seg(s2)).toEqual({ speaker_id: b, speaker_corrected: 0 })
     expect(seg(s3)).toEqual({ speaker_id: b, speaker_corrected: 1 })
     expect(seg(s4)).toEqual({ speaker_id: b, speaker_corrected: 1 })
+    expect(speakerExists(a)).toBe(true)
+  })
+
+  it('run은 기준부터 다른 화자가 나오기 전까지 이어진 발언만 바꾼다', () => {
+    const m = seedMeeting()
+    const a = seedSpeaker(m, 'A')
+    const b = seedSpeaker(m, 'B')
+    const s1 = seedSegment(m, 0, a)
+    const s2 = seedSegment(m, 1000, a)
+    const s3 = seedSegment(m, 2000, a)
+    const s4 = seedSegment(m, 3000, b)
+    const s5 = seedSegment(m, 4000, a)
+    const r = reassignSegments(db, { segmentId: s2, speakerId: b, scope: 'run' })
+    expect(r).toEqual({ success: true, changed: 2, merged: false })
+    expect(seg(s1)).toEqual({ speaker_id: a, speaker_corrected: 0 })
+    expect(seg(s2)).toEqual({ speaker_id: b, speaker_corrected: 1 })
+    expect(seg(s3)).toEqual({ speaker_id: b, speaker_corrected: 1 })
+    expect(seg(s4)).toEqual({ speaker_id: b, speaker_corrected: 0 })
+    expect(seg(s5)).toEqual({ speaker_id: a, speaker_corrected: 0 })
     expect(speakerExists(a)).toBe(true)
   })
 

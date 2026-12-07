@@ -129,6 +129,25 @@ describe('clusterEmbeddings', () => {
     expect(clusterEmbeddings(X.slice(0, 3), weights(3), { numSpeakers: 5 }).centroids).toHaveLength(3)
   })
 
+  it('지정 화자 수가 주요 화자 수보다 커도 주요 화자끼리 합치지 않는다', () => {
+    const g = rng(11)
+    const A = randomUnit(dim, g)
+    const B = rotated(A, 0.45, g) // 서로 다른 사람이지만 조각들보다는 닮았다
+    const C = randomUnit(dim, g)
+    // 조각 6개: 2창 × 0.75초 = 1.5초씩. 주요 화자는 3명인데 5명을 지정한다
+    const scraps = Array.from({ length: 6 }, () => samples(randomUnit(dim, g), 2, 0.3, g)).flat()
+    const X = [...samples(A, 200, 0.5, g), ...samples(B, 200, 0.5, g), ...samples(C, 200, 0.5, g), ...scraps]
+    const r = clusterEmbeddings(X, weights(X.length), { numSpeakers: 5 })
+    expect(r.centroids).toHaveLength(5)
+    const a = r.labels.slice(0, 200)
+    const b = r.labels.slice(200, 400)
+    const c = r.labels.slice(400, 600)
+    expect(count(a)).toBe(1)
+    expect(count(b)).toBe(1)
+    expect(count(c)).toBe(1)
+    expect(new Set([a[0], b[0], c[0]]).size).toBe(3)
+  })
+
   it(`창이 ${MAX_CLUSTER_WINDOWS}개를 넘으면 균등 추출 후 나머지를 가장 가까운 화자로 보낸다`, () => {
     const g = rng(5)
     const d = 16

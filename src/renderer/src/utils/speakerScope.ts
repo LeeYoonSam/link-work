@@ -6,6 +6,7 @@ export type { ReassignScope }
 
 export const SCOPE_LABELS: Record<ReassignScope, string> = {
   one: '이 구간만',
+  run: '이어진 발언',
   forward: '이 구간부터',
   all: '전체'
 }
@@ -32,6 +33,11 @@ export function planReassignIds(
   if (index < 0) return []
   if (scope === 'one') return [segmentId]
   const speaker = sorted[index].speaker_id ?? null
+  if (scope === 'run') {
+    let end = index
+    while (end + 1 < sorted.length && (sorted[end + 1].speaker_id ?? null) === speaker) end++
+    return sorted.slice(index, end + 1).map((s) => s.id)
+  }
   const from = scope === 'forward' ? index : 0
   return sorted
     .slice(from)

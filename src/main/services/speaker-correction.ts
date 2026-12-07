@@ -1,15 +1,16 @@
 /**
- * 발언 화자 교정. 한 발언만(one), 이 발언부터 같은 화자의 뒤 발언(forward), 같은 화자의 모든
- * 발언(all) 세 범위로 화자를 바꾼다. all이면서 두 화자가 모두 있으면 화자 병합으로 처리한다.
+ * 발언 화자 교정. 한 발언만(one), 이 발언부터 다른 화자가 나오기 전까지 이어진 발언(run), 이 발언부터
+ * 같은 화자의 뒤 발언(forward), 같은 화자의 모든 발언(all) 네 범위로 화자를 바꾼다. all이면서 두 화자가
+ * 모두 있으면 화자 병합으로 처리한다.
  */
 import { mergeSpeakerVoices, speakersBelongToMeeting } from './voiceprint'
 
 type Db = import('better-sqlite3').Database
 
-export type ReassignScope = 'one' | 'forward' | 'all'
+export type ReassignScope = 'one' | 'run' | 'forward' | 'all'
 
 export function isReassignScope(v: unknown): v is ReassignScope {
-  return v === 'one' || v === 'forward' || v === 'all'
+  return v === 'one' || v === 'run' || v === 'forward' || v === 'all'
 }
 
 export interface ScopeSegment {
@@ -30,6 +31,11 @@ export function planReassign(segments: ScopeSegment[], segmentId: number, scope:
   if (index < 0) return []
   if (scope === 'one') return [segmentId]
   const speaker = sorted[index].speaker_id
+  if (scope === 'run') {
+    let end = index
+    while (end + 1 < sorted.length && sorted[end + 1].speaker_id === speaker) end++
+    return sorted.slice(index, end + 1).map((s) => s.id)
+  }
   const from = scope === 'forward' ? index : 0
   return sorted
     .slice(from)

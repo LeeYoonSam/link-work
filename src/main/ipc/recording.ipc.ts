@@ -17,7 +17,7 @@ import {
   rejectSpeakerMatch,
   parseRejectedIds
 } from '../services/voiceprint'
-import { reassignSegments, mergeSpeakersInMeeting } from '../services/speaker-correction'
+import { isReassignScope, reassignSegments, mergeSpeakersInMeeting } from '../services/speaker-correction'
 import { isTemplateId, listTemplateOptions } from '../services/meeting-templates'
 import { listMarks, addMark, updateMark, deleteMark, type MarkOrigin } from '../services/meeting-marks'
 import { parseKeywords, parseTextItems, parseTopics } from '../services/meeting-notes'
@@ -436,16 +436,13 @@ export function registerRecordingIpc(): void {
     return db.transaction(() => rejectSpeakerMatch(db, speakerId))()
   })
 
-  // 발언 화자 교정. scope: 'one'(이 발언만, 기본) | 'forward'(이 발언부터 같은 화자) | 'all'(같은 화자 전부).
+  // 발언 화자 교정. scope: 'one'(이 발언만, 기본) | 'run'(이 발언부터 다른 화자가 나오기 전까지) |
+  // 'forward'(이 발언부터 같은 화자) | 'all'(같은 화자 전부).
   // 'all'이고 두 화자가 모두 있으면 화자 병합으로 처리한다(services/speaker-correction.ts).
   ipcMain.handle(
     'recording:reassignSegment',
     (_e, segmentId: number, speakerId: number | null, scope?: string) => {
-      return reassignSegments(db, {
-        segmentId,
-        speakerId,
-        scope: scope === 'forward' || scope === 'all' ? scope : 'one'
-      })
+      return reassignSegments(db, { segmentId, speakerId, scope: isReassignScope(scope) ? scope : 'one' })
     }
   )
 

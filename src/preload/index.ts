@@ -157,8 +157,8 @@ const api = {
       ipcRenderer.invoke('recording:confirmSpeakerMatch', speakerId),
     rejectSpeakerMatch: (speakerId: number) =>
       ipcRenderer.invoke('recording:rejectSpeakerMatch', speakerId),
-    // scope: 'one'(기본) | 'forward' | 'all' — 반환 { success, changed, merged, error? }
-    reassignSegment: (segmentId: number, speakerId: number | null, scope?: 'one' | 'forward' | 'all') =>
+    // scope: 'one'(기본) | 'run' | 'forward' | 'all' — 반환 { success, changed, merged, error? }
+    reassignSegment: (segmentId: number, speakerId: number | null, scope?: 'one' | 'run' | 'forward' | 'all') =>
       ipcRenderer.invoke('recording:reassignSegment', segmentId, speakerId, scope),
     updateSegmentText: (segmentId: number, text: string) =>
       ipcRenderer.invoke('recording:updateSegmentText', segmentId, text),
