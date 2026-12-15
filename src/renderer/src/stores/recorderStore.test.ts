@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 class FakeTrack {
   stopped = false
+  label = ''
   constructor(public readyState: 'live' | 'ended' = 'live') {}
   private listeners: Record<string, Array<() => void>> = {}
   stop(): void {
@@ -81,13 +82,23 @@ class FakeMediaRecorder {
 }
 
 class FakeNode {
-  connect(): void {}
+  connected: unknown[] = []
+  disconnected = false
+  connect(target: unknown): void {
+    this.connected.push(target)
+  }
+  disconnect(): void {
+    this.disconnected = true
+  }
 }
 
 class FakeAudioContext {
   static closed = 0
+  static sources: FakeNode[] = []
   createMediaStreamSource(): FakeNode {
-    return new FakeNode()
+    const node = new FakeNode()
+    FakeAudioContext.sources.push(node)
+    return node
   }
   createAnalyser(): FakeNode & { fftSize: number; getFloatTimeDomainData: () => void } {
     return Object.assign(new FakeNode(), { fftSize: 0, getFloatTimeDomainData: () => {} })
@@ -123,6 +134,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   FakeMediaRecorder.instances = []
   FakeAudioContext.closed = 0
+  FakeAudioContext.sources = []
   micStream = new FakeStream()
   getUserMedia.mockReset()
   getUserMedia.mockImplementation(async () => micStream)
@@ -242,9 +254,180 @@ describe('recorderStore', () => {
     expect(mod.useRecorderStore.getState().state).toBe('recording')
 
     mod.useRecorderStore.setState({ error: null })
+    getUserMedia.mockRejectedValue(new Error('no device'))
     micStream.tracks[0].fire('ended')
+    await vi.runAllTimersAsync()
     expect(mod.useRecorderStore.getState().error).toBe(mod.UNEXPECTED_STOP_ERROR)
     expect(mod.useRecorderStore.getState().state).toBe('recording')
+  })
+
+  // 블루투스 이어폰 연결 등으로 기본 입력 장치가 바뀌면 마이크 트랙이 ended로 끝난다.
+  // 예전에는 녹음기가 무음을 계속 쓰면서 타이머만 멈춰, 파일(3:15)과 표시 길이(2:42)가 어긋났다.
+  describe('마이크 트랙 종료 복구', () => {
+    it('마이크를 다시 잡아 같은 녹음기에 이어 붙이고 타이머는 멈추지 않는다', async () => {
+      const mod = await loadStore()
+      const rec = await startRecording(mod)
+      const oldTrack = micStream.tracks[0]
+      const oldSource = FakeAudioContext.sources[0]
+      const newMic = new FakeStream()
+      getUserMedia.mockImplementation(async () => newMic)
+
+      oldTrack.fire('ended')
+      expect(mod.useRecorderStore.getState().error).toBe(mod.MIC_RECONNECTING_NOTICE)
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS[0])
+
+      const s = mod.useRecorderStore.getState()
+      expect(s.error).toBe(mod.MIC_RECONNECTED_NOTICE)
+      expect(s.state).toBe('recording')
+      expect(rec.state).toBe('recording')
+      expect(FakeMediaRecorder.instances).toHaveLength(1) // 녹음기는 그대로
+      expect(oldSource.disconnected).toBe(true)
+      expect(oldTrack.stopped).toBe(true)
+      const newSource = FakeAudioContext.sources[FakeAudioContext.sources.length - 1]
+      expect(newSource).not.toBe(oldSource)
+      expect(newSource.connected.length).toBe(2) // 레벨미터 + 녹음 입력
+
+      const before = mod.useRecorderStore.getState().elapsedMs
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mod.useRecorderStore.getState().elapsedMs).toBeGreaterThan(before)
+    })
+
+    it('다시 잡은 마이크가 또 끊겨도 다시 복구한다', async () => {
+      const mod = await loadStore()
+      await startRecording(mod)
+      const second = new FakeStream()
+      const third = new FakeStream()
+      getUserMedia.mockImplementationOnce(async () => second)
+      micStream.tracks[0].fire('ended')
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS[0])
+      getUserMedia.mockImplementationOnce(async () => third)
+      second.tracks[0].fire('ended')
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS[0])
+      expect(mod.useRecorderStore.getState().error).toBe(mod.MIC_RECONNECTED_NOTICE)
+      expect(second.tracks[0].stopped).toBe(true)
+    })
+
+    it('끝내 다시 잡지 못하면 녹음기를 멈춰 무음이 쌓이지 않게 하고 저장 안내를 띄운다', async () => {
+      const mod = await loadStore()
+      const rec = await startRecording(mod)
+      rec.emitData('before')
+      getUserMedia.mockRejectedValue(new Error('no device'))
+      micStream.tracks[0].fire('ended')
+      await vi.runAllTimersAsync()
+
+      expect(getUserMedia).toHaveBeenCalledTimes(1 + mod.MIC_RECOVERY_DELAYS_MS.length)
+      const s = mod.useRecorderStore.getState()
+      expect(s.error).toBe(mod.UNEXPECTED_STOP_ERROR)
+      expect(rec.state).toBe('paused')
+      const frozen = s.elapsedMs
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(mod.useRecorderStore.getState().elapsedMs).toBe(frozen)
+
+      rec.autoFireStop = true
+      const result = await mod.useRecorderStore.getState().stop()
+      expect(await result.blob.text()).toBe('before')
+    })
+
+    it('끊긴 마이크와 같은 장치가 남아 있으면 그 장치를 먼저 잡는다(기본 입력이 이어폰으로 바뀐 경우)', async () => {
+      const mod = await loadStore()
+      await startRecording(mod)
+      micStream.tracks[0].label = 'Default - MacBook Pro Microphone'
+      const enumerateDevices = vi.fn(async () => [
+        { kind: 'audioinput', deviceId: 'default', label: 'Default - Buds Pro' },
+        { kind: 'audioinput', deviceId: 'builtin-1', label: 'MacBook Pro Microphone' },
+        { kind: 'audioinput', deviceId: 'buds-1', label: 'Buds Pro' }
+      ])
+      ;(navigator.mediaDevices as unknown as Record<string, unknown>).enumerateDevices = enumerateDevices
+      getUserMedia.mockImplementation(async () => new FakeStream())
+      micStream.tracks[0].fire('ended')
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS[0])
+      expect(getUserMedia).toHaveBeenLastCalledWith({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          channelCount: 1,
+          deviceId: { exact: 'builtin-1' }
+        }
+      })
+      expect(mod.useRecorderStore.getState().error).toBe(mod.MIC_RECONNECTED_NOTICE)
+    })
+
+    it('복구 중 시스템 오디오도 끊겼으면 복구 안내에 그 경고를 함께 띄운다', async () => {
+      const mod = await loadStore()
+      const sysTrack = new FakeTrack('live')
+      getDisplayMedia.mockImplementationOnce(async () => new FakeStream([sysTrack]))
+      await mod.useRecorderStore.getState().start({ source: 'mic+system', draftId: 1 })
+      getUserMedia.mockImplementation(async () => new FakeStream())
+      micStream.tracks[0].fire('ended')
+      sysTrack.fire('ended')
+      expect(mod.useRecorderStore.getState().error).toBe(mod.MIC_RECONNECTING_NOTICE)
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS[0])
+      expect(mod.useRecorderStore.getState().error).toBe(
+        `${mod.MIC_RECONNECTED_NOTICE} ${mod.SYSTEM_AUDIO_LOST_ERROR}`
+      )
+    })
+
+    it('복구에 실패해도 시스템 오디오가 살아 있으면 녹음을 멈추지 않는다(상대 음성 보존)', async () => {
+      const mod = await loadStore()
+      const sysTrack = new FakeTrack('live')
+      getDisplayMedia.mockImplementationOnce(async () => new FakeStream([sysTrack]))
+      await mod.useRecorderStore.getState().start({ source: 'mic+system', draftId: 1 })
+      const rec = lastRecorder()
+      getUserMedia.mockRejectedValue(new Error('no device'))
+      micStream.tracks[0].fire('ended')
+      // 녹음 타이머(setInterval)가 계속 돌므로 복구 지연 합계만큼만 진행한다
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS.reduce((a, b) => a + b, 0) + 10)
+      expect(mod.useRecorderStore.getState().error).toBe(mod.MIC_LOST_SYSTEM_CONTINUES_ERROR)
+      expect(rec.state).toBe('recording')
+      const before = mod.useRecorderStore.getState().elapsedMs
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mod.useRecorderStore.getState().elapsedMs).toBeGreaterThan(before)
+    })
+
+    it('일시정지 중 복구에 실패했으면 재개할 때 다시 연결을 시도한다', async () => {
+      const mod = await loadStore()
+      await startRecording(mod)
+      mod.useRecorderStore.getState().pause()
+      getUserMedia.mockRejectedValue(new Error('no device'))
+      micStream.tracks[0].readyState = 'ended'
+      micStream.tracks[0].fire('ended')
+      await vi.runAllTimersAsync()
+      const callsAfterFail = getUserMedia.mock.calls.length
+
+      const fresh = new FakeStream()
+      getUserMedia.mockReset()
+      getUserMedia.mockImplementation(async () => fresh)
+      mod.useRecorderStore.setState({ error: null })
+      mod.useRecorderStore.getState().resume()
+      await vi.advanceTimersByTimeAsync(mod.MIC_RECOVERY_DELAYS_MS[0])
+      expect(callsAfterFail).toBe(1 + mod.MIC_RECOVERY_DELAYS_MS.length)
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
+      expect(mod.useRecorderStore.getState().error).toBe(mod.MIC_RECONNECTED_NOTICE)
+    })
+
+    it('녹음기가 이미 멈춘 뒤면 마이크를 다시 잡지 않고 녹음 중단 안내를 유지한다', async () => {
+      const mod = await loadStore()
+      const rec = await startRecording(mod)
+      rec.emitUnexpectedStop()
+      micStream.tracks[0].fire('ended')
+      await vi.runAllTimersAsync()
+      expect(getUserMedia).toHaveBeenCalledTimes(1) // 시작할 때 한 번뿐
+      expect(mod.useRecorderStore.getState().error).toBe(mod.UNEXPECTED_STOP_ERROR)
+    })
+
+    it('복구 중에 취소(reset)하면 새로 잡은 마이크를 바로 놓는다', async () => {
+      const mod = await loadStore()
+      await startRecording(mod)
+      const late = new FakeStream()
+      getUserMedia.mockImplementation(async () => late)
+      micStream.tracks[0].fire('ended')
+      mod.useRecorderStore.getState().reset()
+      await vi.runAllTimersAsync()
+      expect(mod.useRecorderStore.getState().error).toBeNull()
+      expect(mod.useRecorderStore.getState().state).toBe('idle')
+      // 지연 뒤 시도 자체를 하지 않거나, 잡았더라도 바로 놓는다
+      expect(late.tracks[0].stopped || getUserMedia.mock.calls.length === 1).toBe(true)
+    })
   })
 
   it('[S6] getUserMedia 실패 시 start()는 false를 반환하고 idle·error 상태가 된다', async () => {

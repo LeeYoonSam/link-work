@@ -45,6 +45,10 @@ const CURRENT_PIPELINE_VERSION = 4
 // 정제·환각 필터·용어집 후보정을 건너뛰고 플래그도 그대로 다시 저장한다.
 type WorkSegment = SttSegment & { text_corrected?: number }
 
+// 오디오가 WAV가 아니라 처리할 수 없을 때의 오류 문구(상세 화면 실패 배너에 그대로 보인다)
+export const NON_WAV_AUDIO_ERROR =
+  '녹음을 전사용 WAV로 바꾸지 못했습니다. [다시 처리]를 누르면 변환부터 다시 시도합니다.'
+
 // 화자 색상 팔레트 — speaker-assign.ts로 옮겼고, 수동 화자 추가(recording.ipc)가 여기서 import하므로 재수출한다.
 export { SPEAKER_COLORS } from './speaker-assign'
 
@@ -281,6 +285,11 @@ export async function runMeetingPipeline(
     //  - 16k/mono/16bit WAV가 아니면 audio-compaction이 알아서 applied:false로 돌아온다.
     const isWav =
       /wav/i.test(meeting.audio_mime ?? '') || /\.wav$/i.test(meeting.audio_path ?? '')
+
+    // 전사·화자분리 엔진은 16kHz mono WAV만 읽는다. 렌더러가 WAV로 바꾸지 못해 원본(webm)만
+    // 남은 녹음은 여기서 알기 쉬운 문구로 멈춘다(엔진 오류 'Failed to load audio file' 대신).
+    // '다시 처리'는 렌더러가 원본을 먼저 WAV로 바꾼 뒤 이 파이프라인을 다시 부른다.
+    if (!isWav) throw new Error(NON_WAV_AUDIO_ERROR)
 
     if (
       !opts?.skipTranscribe &&

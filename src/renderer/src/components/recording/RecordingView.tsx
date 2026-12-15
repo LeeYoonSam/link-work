@@ -13,8 +13,7 @@ export default function RecordingView(): React.ReactNode {
     current,
     loading,
     fetchMeetings,
-    closeMeeting,
-    subscribeStream
+    closeMeeting
   } = useRecordingStore()
   const [showRecorder, setShowRecorder] = useState(false)
   // 용어집·구성원 관리 패널. 녹음 컨트롤과 같은 자리(목록 위 인라인 드롭다운)에 편다.
@@ -22,10 +21,9 @@ export default function RecordingView(): React.ReactNode {
   // 다른 메뉴에 다녀와도 녹음이 진행 중이면 컨트롤 패널을 다시 펼쳐서 보여준다.
   const recorderActive = useRecorderStore((s) => s.state !== 'idle')
 
+  // 처리 진행률 스트림은 App이 화면과 무관하게 구독한다.
   useEffect(() => {
     fetchMeetings()
-    const unsubscribe = subscribeStream()
-    return unsubscribe
   }, [])
 
   return (

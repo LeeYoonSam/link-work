@@ -68,3 +68,134 @@ describe('recordingStore summarizeMeeting', () => {
     err.mockRestore()
   })
 })
+
+// 긴 녹음은 WAV 변환이 실패할 수 있다(3시간 15분 녹음에서 실패). 원본을 먼저 저장해 녹음을 지키고,
+// '다시 처리'가 원본을 WAV로 바꾼 뒤 처리한다.
+describe('recordingStore 녹음 저장과 원본 복구', () => {
+  let api: Record<string, ReturnType<typeof vi.fn>>
+  const blobToWav = vi.fn()
+  const calls: string[] = []
+
+  beforeEach(async () => {
+    calls.length = 0
+    blobToWav.mockReset()
+    const audio = await import('../utils/audio')
+    vi.spyOn(audio, 'blobToWav16kMono').mockImplementation(blobToWav)
+    api = {
+      saveAudio: vi.fn(async (_id: number, _b: ArrayBuffer, meta: { mime: string }) => {
+        calls.push(`save:${meta.mime}`)
+        return { path: 'x' }
+      }),
+      list: vi.fn(async () => []),
+      get: vi.fn(async () => ({
+        meeting: { id: 65, audio_path: '65.webm', duration_ms: 9726774 }
+      })),
+      process: vi.fn(async () => {
+        calls.push('process')
+        return { success: false, error: 'x' }
+      })
+    }
+    vi.stubGlobal('window', { api: { recording: api } })
+    useRecordingStore.setState({ meetings: [], current: null })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('원본을 먼저 저장하고 WAV로 바꿔 다시 저장한다', async () => {
+    blobToWav.mockResolvedValue({ wav: new ArrayBuffer(8), durationMs: 1200, channelEnergy: null })
+    await useRecordingStore.getState().saveRecording(7, new Blob(['raw']), 1000, 'audio/webm;codecs=opus')
+    expect(calls).toEqual(['save:audio/webm;codecs=opus', 'save:audio/wav'])
+    expect(api.saveAudio.mock.calls[1][2]).toEqual({ mime: 'audio/wav', durationMs: 1200 })
+    expect(blobToWav).toHaveBeenCalledWith(expect.any(Blob), { durationMs: 1000 })
+  })
+
+  it('WAV 변환이 실패해도 원본은 저장돼 있고 throw하지 않는다', async () => {
+    blobToWav.mockRejectedValue(new Error('out of memory'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await useRecordingStore.getState().saveRecording(7, new Blob(['raw']), 1000, 'audio/webm')
+    expect(calls).toEqual(['save:audio/webm'])
+    warn.mockRestore()
+  })
+
+  it('다시 처리: 원본(webm)만 남은 녹음은 WAV로 바꿔 저장한 뒤 처리한다', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['webm']) }))
+    vi.stubGlobal('fetch', fetchMock)
+    blobToWav.mockResolvedValue({ wav: new ArrayBuffer(8), durationMs: 11702754, channelEnergy: null })
+    await useRecordingStore.getState().reprocessMeeting(65)
+    expect(fetchMock).toHaveBeenCalledWith('linkwork-media://audio/65.webm')
+    expect(blobToWav).toHaveBeenCalledWith(expect.any(Blob), { durationMs: 9726774 })
+    expect(calls).toEqual(['save:audio/wav', 'process'])
+  })
+
+  it('다시 처리: 이미 WAV면 변환하지 않는다', async () => {
+    api.get.mockResolvedValue({ meeting: { id: 64, audio_path: '64.wav', duration_ms: 1 } })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await useRecordingStore.getState().reprocessMeeting(64)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(calls).toEqual(['process'])
+  })
+})
+
+describe('recordingStore 다시 처리 중복 방지', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('같은 회의의 다시 처리가 진행 중이면 두 번째 요청은 무시한다', async () => {
+    let release: () => void = () => {}
+    const api = {
+      get: vi.fn(async () => ({ meeting: { id: 3, audio_path: '3.wav', duration_ms: 1 } })),
+      process: vi.fn(
+        () => new Promise((r) => (release = () => r({ success: false, error: 'x' })))
+      ),
+      list: vi.fn(async () => [])
+    }
+    vi.stubGlobal('window', { api: { recording: api } })
+    const first = useRecordingStore.getState().reprocessMeeting(3)
+    await vi.waitFor(() => expect(api.process).toHaveBeenCalledTimes(1))
+    await useRecordingStore.getState().reprocessMeeting(3)
+    expect(api.process).toHaveBeenCalledTimes(1)
+    release()
+    await first
+    // 끝나면 다시 요청할 수 있다
+    const again = useRecordingStore.getState().reprocessMeeting(3)
+    await vi.waitFor(() => expect(api.process).toHaveBeenCalledTimes(2))
+    release()
+    await again
+  })
+})
+
+// 녹음 화면 밖에 있어도 완료 이벤트를 받아야 끝난 회의에 진행 바가 남지 않는다.
+// 구독은 App이 메인 창에서 1회 설치한다(subscribeStream).
+describe('recordingStore 처리 진행률 스트림', () => {
+  let emit: (e: unknown) => void = () => {}
+
+  beforeEach(() => {
+    vi.stubGlobal('window', {
+      api: {
+        recording: {
+          onStream: (cb: (e: unknown) => void) => {
+            emit = cb
+            return () => {}
+          },
+          list: vi.fn(async () => []),
+          get: vi.fn(async () => null)
+        }
+      }
+    })
+    useRecordingStore.setState({ processing: {}, cancelling: {}, current: null })
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('진행 이벤트는 슬롯을 만들고 done은 그 회의 슬롯만 지운다', () => {
+    useRecordingStore.getState().subscribeStream()
+    emit({ meetingId: 64, phase: 'compact', progress: 0.01, message: '발화 구간 검출 중…' })
+    emit({ meetingId: 65, phase: 'transcribe', progress: 0.5 })
+    expect(Object.keys(useRecordingStore.getState().processing)).toEqual(['64', '65'])
+    emit({ meetingId: 64, phase: 'done', progress: 1 })
+    expect(Object.keys(useRecordingStore.getState().processing)).toEqual(['65'])
+  })
+})

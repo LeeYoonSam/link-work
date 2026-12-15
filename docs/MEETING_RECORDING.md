@@ -19,11 +19,12 @@
 RecordingView ── recordingStore ──IPC──► recording.ipc.ts
   │  recorderStore (getUserMedia + 시스템오디오 loopback       │
   │   + WebAudio 믹싱 mic=L/sys=R → MediaRecorder webm/opus) │
-  │  utils/audio.ts blobToWav16kMono (Web Audio 디코드·리샘플) │
+  │  ① 원본 webm 먼저 업로드 (recording:saveAudio)          │
+  │  ② utils/audio.ts blobToWav16kMono (디코드·리샘플)      │
   │   → 16k mono WAV + 채널 에너지(<id>.channels.json)       │
-  │   (변환 실패 시 원본 webm 그대로 저장)                    ▼
-  └─ ArrayBuffer 업로드 (recording:saveAudio) ──► recording.ipc.ts
-                                                   userData/recordings/<id>.wav (폴백 시 .webm)
+  │   → WAV로 다시 업로드해 원본 교체 (실패 시 webm만 남음)   ▼
+  └─ ArrayBuffer 업로드 (recording:saveAudio) ──► services/meeting-audio-save.ts
+                                                   userData/recordings/<id>.wav (변환 실패 시 .webm)
                                                           │
                           recording:process ──► meeting-pipeline.ts
                                                    0) compact (audio-compaction.ts) → 긴 침묵 제거한 WAV로 교체 (§11)
@@ -333,7 +334,7 @@ interface RecordingStreamEvent {
 | `recording:get` | `id` | `MeetingDetail \| null` |
 | `recording:createDraft` | `{title?, source?, expected_speakers?, attendee_ids?, compact_audio?}` | `{id}` (`status='recording'` 행. 입력은 `meeting-draft.ts` `buildDraftRow`가 정규화한다. 제목이 trim 후 비면 `제목 없는 회의`(`DEFAULT_MEETING_TITLE`)와 `title_auto=1`, 있으면 그 제목과 `title_auto=0`. `expected_speakers`는 1 이상이면 반올림 후 20 상한, 없으면 NULL. `compact_audio`는 `false`일 때만 0. `speakers_confirmed`는 참석 인원을 지정했으면 1, 아니면 0. `kind`·`summary_template` 입력은 무시하고, 행은 `kind='meeting'`·`summary_template=NULL`(자동)로 만든다) |
 | `recording:discardDraft` | `id` | `{success}` (오디오가 없는 `status='recording'` 행만 지운다. 그 외는 `false`) |
-| `recording:saveAudio` | `id, ArrayBuffer, {mime, durationMs}, channelEnergy?` | `{path}` (파일명 `<id>.wav`/`.ogg`/`.webm`. 채널 에너지가 있으면 `<id>.channels.json`에 쓰고 없으면 지운다. 채널 에너지 없는 `mic+system`은 `source='mic'`으로 내린다. 길이는 WAV 헤더 값을 먼저 쓴다) |
+| `recording:saveAudio` | `id, ArrayBuffer, {mime, durationMs}, channelEnergy?` | `{path}` (`services/meeting-audio-save.ts` `saveMeetingAudio`. 파일명 `<id>.wav`/`.ogg`/`.webm`. 한 회의를 원본 → WAV 순으로 두 번 받을 수 있다. WAV 저장에서만 채널 에너지를 판단한다: 있으면 `<id>.channels.json`에 쓰고 없으면 지우며, 채널 에너지 없는 `mic+system`은 `source='mic'`으로 내린다. 원본 저장은 에너지 파일과 `source`를 건드리지 않는다. 길이는 WAV 헤더 값을 먼저 쓴다. 파일명이 바뀌면 이전 오디오 파일(`<id>.webm`)을 지운다) |
 | `recording:process` | `id, {skipTranscribe?}?` | `{success, error?, transcribed?}` (`transcribed:false` = 전사 엔진이 없어 안내 세그먼트만 넣음. 렌더러는 이때 자동 요약을 건너뛴다) |
 | `recording:cancel` | `id` | `{success}` (활성 파이프라인 abort, 완료는 stream phase `cancelled`) |
 | `recording:summarize` | `id` | `{success, error?}` |
@@ -417,7 +418,10 @@ interface VadAdapter {
 // vad/index.ts getVadAdapter(): silero-adapter → gap-adapter (폴백: STT 세그먼트 사이 공백으로 침묵 추정)
 ```
 
-**오디오 변환**: main에는 변환 단계가 없다. 렌더러가 저장 전에 `utils/audio.ts`의 `blobToWav16kMono`(Web Audio 디코드·리샘플)로 webm/opus를 16kHz mono 16-bit WAV로 바꾸고 채널 에너지(`<id>.channels.json`)를 함께 만든다. 변환이 실패하면 원본 webm을 그대로 저장하며, 이 경우 컷편집은 적용되지 않는다(§11, WAV 전용, §15).
+**오디오 변환**: main에는 변환 단계가 없다. 렌더러 `recordingStore.saveRecording`이 원본 webm을 먼저 저장한 뒤, `utils/audio.ts`의 `blobToWav16kMono`로 webm/opus를 16kHz mono 16-bit WAV로 바꾸고 채널 에너지(`<id>.channels.json`)를 함께 만들어 다시 저장한다(원본 교체). 원본을 먼저 두는 것은 변환 중 렌더러가 죽거나 변환이 실패해도 녹음을 잃지 않기 위해서다.
+- **두 가지 디코드 경로**: 한 번에(`decodeAudioData` → `OfflineAudioContext` 리샘플)는 파일 전체를 48kHz float PCM으로 풀어 1시간 스테레오에 약 1.4GB를 쓴다. 스트리밍(WebCodecs `AudioDecoder`)은 `utils/webm-demux.ts`가 webm에서 Opus 프레임 위치를 뽑고(크기 모름 Segment·Cluster, SimpleBlock·BlockGroup, 레이싱 없음, 잘린 꼬리 허용), 디코더 출력을 `utils/pcm-stream.ts`의 `WavDownsampler`(채널 평균 mono → 63탭 Blackman 저역 통과 FIR, 차단 7kHz → 정수배 솎기, WAV 버퍼에 바로 씀)와 `ChannelEnergyAccumulator`(100ms hop RMS, 한 번에 경로와 같은 규칙)로 조금씩 넘긴다. 디코더 큐가 64를 넘으면 `dequeue`를 기다린다. 변환한 WAV가 원본을 교체하고 원본은 지워지므로 잘린 결과는 실패로 본다: 디먹서가 멈춘 위치(`parsedBytes`) 뒤에 256KB를 넘게 남았거나, 디코드 길이가 마지막 프레임 시각의 95%에서 2초를 뺀 값보다 짧으면(`assertDecodedLength`) throw한다.
+- **경로 선택**: 녹음 길이를 타이머 값과 파일 크기(64kbps로 넉넉히 어림) 중 긴 쪽으로 보고, `LEGACY_DECODE_MAX_MS`(60분)를 넘으면 스트리밍만 쓴다 — 한 번에 경로로 폴백하면 메모리 부족으로 렌더러가 죽을 수 있다. 60분 이하는 한 번에 경로를 먼저 쓰고 실패하면 스트리밍으로 한 번 더 시도한다.
+- **원본만 남은 녹음**: 처리(`runMeetingPipeline`)는 WAV가 아니면 `NON_WAV_AUDIO_ERROR`("녹음을 전사용 WAV로 바꾸지 못했습니다. [다시 처리]를 누르면 변환부터 다시 시도합니다.")로 `failed`가 된다. 렌더러 `reprocessMeeting`은 같은 회의의 다시 처리가 진행 중이면 무시하고, 처리 전에 `ensureWavAudio`로 원본을 `linkwork-media://audio/<파일명>`에서 읽어 WAV로 바꿔 저장한다(변환이 또 실패하면 그대로 처리를 불러 같은 문구로 실패한다). 컷편집은 WAV가 된 뒤 첫 전체 처리에서 적용된다(빠른 재적용은 컷편집하지 않는다, §11).
 
 **파이프라인(meeting-pipeline.ts)**: `runMeetingPipeline(id, send, {skipTranscribe?})`. `recording:process`가 먼저 `status='processing'`으로 바꾼 뒤 부른다. 같은 회의의 파이프라인이 이미 돌고 있으면(`pipeline-abort.ts` `beginPipeline`) DB를 건드리지 않고 phase:error만 보낸다. `audio_path`가 없으면 `failed`로 끝난다.
 0. **compact** (phase:compact, §11): `!skipTranscribe && compact_audio=1 && audio_compacted=0 && WAV`일 때만 `compactRecording` → 적용되면 파일 교체 + `duration_ms`/`original_duration_ms`/`audio_compacted=1` 갱신 + 기존 세그먼트·컷·회의 요약 근거 시각(`remapSummaryTimes`: `topics[].start_ms`, `decisions`·`action_items`·`open_questions`의 `at_ms`)·녹음 중 메모(`origin='live'`) `at_ms`(`remapLiveMarks`) 재매핑(`remapExistingTimelines`). 실패/미적용은 치명적이지 않다(원본으로 계속). 컷편집이 검출한 발화 구간은 STT에 넘기지 않는다(§11).
@@ -595,9 +599,11 @@ AI 대화는 읽기 전용 도구 `search_meetings`(여러 회의의 요약·전
 ```
 stores/recorderStore.ts        # MediaRecorder 래퍼·캡처 상태(idle|recording|paused|stopped)·레벨미터 (§14)
 stores/recorderSession.ts      # 녹음 세션 수명주기 오케스트레이션 (§14)
-stores/recordingStore.ts       # 목록/상세/처리 상태/스트림 구독, 재생 이동 예약(pendingSeek), 화자 교정 범위·요약 형식·메모 액션. summarizeMeeting은 성공·실패와 무관하게 끝나면 fetchMeetings → refreshCurrent(자동 제목 반영)
+stores/recordingStore.ts       # 목록/상세/처리 상태/스트림 구독(subscribeStream — App이 메인 창에서 1회 설치해 녹음 화면 밖에서도 완료·실패를 받는다), 녹음 저장(원본 → WAV 교체)·다시 처리 전 원본 WAV 변환(ensureWavAudio), 재생 이동 예약(pendingSeek), 화자 교정 범위·요약 형식·메모 액션. summarizeMeeting은 성공·실패와 무관하게 끝나면 fetchMeetings → refreshCurrent(자동 제목 반영)
 stores/recognitionAidsStore.ts # 용어집·구성원 CRUD, 구성원별 목소리 표본 요약 (§12), 다시 찾기 previewRematch·applyRematch
-utils/audio.ts                 # blobToWav16kMono, 채널 에너지 추출
+utils/audio.ts                 # blobToWav16kMono(길이로 한 번에·스트리밍 경로 선택), 채널 에너지 추출
+utils/webm-demux.ts            # demuxWebmAudio — webm에서 오디오 트랙 정보와 프레임 위치(offset·length·µs)
+utils/pcm-stream.ts            # WavDownsampler(스트리밍 16k mono WAV), ChannelEnergyAccumulator
 utils/processing-progress.ts   # phase 가중치로 전체 진행률 계산 (§11)
 utils/speakerScope.ts          # planReassignIds·SCOPE_LABELS — 화자 교정 범위 4단계(main planReassign 과 같은 규칙)
 utils/talkShare.ts             # computeTalkShare·formatTalkMs — 발화 점유율(main meeting-notes.ts 와 같은 규칙·같은 테스트 표)
@@ -749,7 +755,8 @@ components/recording/
 **불변식**: `meetings.status='recording'` 행(draft)은 렌더러 녹음기 세션과 수명이 같다. 세션이 정상 종료되면 오디오가 저장되고, 시작 실패·취소되면 행을 지우며, 세션이 비정상으로 사라지면 main이 행을 `failed`로 돌려 '녹음 중' 배지가 박제되지 않게 한다.
 
 **구성**
-- `stores/recorderStore.ts` — MediaRecorder 래퍼. `start()`는 성공 여부(boolean)를 돌려준다. `stop()`은 무한 대기하지 않는다(이미 inactive면 즉시, 요청 없는 onstop이 먼저 왔으면 보존 청크로, `STOP_TIMEOUT_MS` 안에 onstop이 없으면 남은 청크로 resolve). 결과는 `lastResult`에 남는다. onerror·예기치 않은 중단·마이크 트랙 종료는 `error` 안내를 띄우고 recording/paused를 유지해 사용자가 저장할 수 있게 한다.
+- `stores/recorderStore.ts` — MediaRecorder 래퍼. `start()`는 성공 여부(boolean)를 돌려준다. `stop()`은 무한 대기하지 않는다(이미 inactive면 즉시, 요청 없는 onstop이 먼저 왔으면 보존 청크로, `STOP_TIMEOUT_MS` 안에 onstop이 없으면 남은 청크로 resolve). 결과는 `lastResult`에 남는다. onerror·예기치 않은 중단은 `UNEXPECTED_STOP_ERROR` 안내를 띄우고 store state(recording/paused)를 유지해 사용자가 저장할 수 있게 한다. 이때 녹음기가 아직 돌고 있으면 일시정지해 무음이 파일에 쌓이지 않게 하고(타이머와 파일 길이를 맞춘다), 시스템 알림("LinkWork 녹음이 멈췄습니다", 본문은 녹음기 중단과 마이크 끊김을 구분)을 띄운다. store state는 그대로라 화면의 일시정지 버튼은 효과가 없고, 남은 동작은 '종료 및 저장'이다.
+- **마이크 트랙 종료 복구**: 블루투스 이어폰 연결·해제로 기본 입력 장치가 바뀌거나 장치가 빠지면 마이크 트랙이 `ended`로 끝난다(영구 종료, 다시 잡아야 한다). 그러면 `MIC_RECONNECTING_NOTICE`를 띄우고 `MIC_RECOVERY_DELAYS_MS`(300ms·1.5초·4초) 뒤마다 같은 제약(`MIC_CONSTRAINTS`)으로 `getUserMedia`를 다시 부른다. 끊긴 트랙의 라벨(`Default - ` 접두어를 뗀 이름)과 같은 입력 장치가 아직 있으면 그 `deviceId`를 먼저 잡고, 없거나 실패하면 시스템 기본 입력을 잡는다 — 기본 입력이 블루투스 이어폰으로 바뀌어도 원래 쓰던 마이크를 쓰기 위해서다(이어폰 마이크를 열면 이어폰이 통화 모드로 바뀌어 음질이 떨어진다). 성공하면 새 소스를 레벨미터와 녹음 입력(스테레오면 merger 0번, mono면 destination)에 꽂고 이전 소스·트랙을 정리한다 — 녹음기는 destination 스트림을 녹음하므로 그대로 이어지고 타이머도 멈추지 않는다(끊긴 몇 초는 무음). 안내는 `MIC_RECONNECTED_NOTICE`로 바뀌고, 복구 중에 시스템 오디오 트랙도 끊겼으면 `SYSTEM_AUDIO_LOST_ERROR`를 뒤에 붙인다. 모두 실패하면 시스템 오디오가 살아 있을 때는 녹음을 멈추지 않고(상대 음성 보존) `MIC_LOST_SYSTEM_CONTINUES_ERROR` 안내와 시스템 알림을 띄우며, 아니면 위의 예기치 않은 중단 처리로 넘긴다. 녹음기가 이미 멈췄거나(`inactive`) 녹음 중단 안내가 떠 있으면 복구하지 않는다. 일시정지 중에 복구하지 못한 채 재개하면 `resume()`이 복구를 다시 시도한다. 복구 중 `stop()`·`reset()`이 오면 복구를 멈추고 새로 잡은 스트림은 놓는다.
 - `stores/recorderSession.ts` — 세션 오케스트레이터(모듈 함수, 화면 언마운트와 무관).
   - `startSession` = `createDraft` → `start`; 실패면 `discardDraft` 후 throw.
   - `stopAndSave({process})` = `stop` → `saveRecording`(실패 시 throw) → 성공 시 즉시 `reset` → `process`면 `processAndSummarize`를 **기다리지 않고** 백그라운드 실행. 재진입 시 같은 Promise를 돌려준다. 저장 실패면 `state='stopped'`·`lastResult`를 남기고 `saveError`를 띄운다.
@@ -772,13 +779,15 @@ components/recording/
 | C5 | 종료 후 전사·요약 대기 | 수 분간 '저장 완료'+취소 상태, 저장 실패 시 blob 유실 | 저장 직후 reset·처리는 백그라운드, 실패 시 '다시 저장' |
 | C6 | 녹음 중 앱 종료(Cmd+Q·트레이) | 확인 없이 유실 + 고아 행 | before-quit 가드: '저장하고 종료'(처리 없이 저장만) / '돌아가기' |
 | C7 | 렌더러 크래시(render-process-gone) | C1과 같은 고아 | 가드 비활성화 + `recoverOrphanRecordings` |
+| C8 | 녹음 중 기본 입력 장치 변경(블루투스 이어폰 연결 등) | 마이크 트랙이 끝나 이후는 무음만 쌓이고 타이머만 멈춰 파일과 표시 길이가 어긋난다 | 마이크 트랙 종료 복구(같은 장치 우선), 실패 시 시스템 오디오가 없으면 녹음기 일시정지 + 시스템 알림 |
+| C9 | 긴 녹음(60분 초과)의 WAV 변환 | 한 번에 디코드가 메모리 한도를 넘어 실패하고 webm만 남아 전사가 'Failed to load audio file'로 실패 | 원본 먼저 저장 + 스트리밍 디코드 + 다시 처리 시 원본 변환 |
 
 **복구 규칙(`recoverOrphanRecordings(db, keepId)`)**: 앱 시작 시(`restoreStuckProcessing` 옆)와 렌더러 소멸·창 닫힘 시 실행한다. `status='recording'`이고 `id≠keepId`인 행을 `failed`로 바꾸며, 오디오가 없으면 "녹음이 비정상 종료되어 오디오가 저장되지 않았습니다. 이 항목은 삭제해도 됩니다.", 오디오가 있으면 "녹음은 저장됐지만 처리가 완료되지 않았습니다. 다시 처리해 주세요."를 에러로 남긴다. 다른 status는 건드리지 않는다.
 
 ## 15. 알려진 한계
 
 - **언어**: `meetings.language`는 항상 `ko`이고 바꾸는 화면이 없다.
-- **webm 폴백 저장분**: 렌더러의 WAV 변환이 실패해 webm으로 저장된 녹음은 컷편집이 적용되지 않는다. main에는 변환 경로가 없다.
+- **webm만 남은 녹음**: 렌더러의 WAV 변환이 실패해 webm만 남은 녹음은 처리가 실패한다. main에는 변환 경로가 없어 렌더러의 [다시 처리]로만 WAV로 바꾼다(§5). 스트리밍 디코드는 Opus·레이싱 없는 webm만 다룬다.
 - **신뢰도**: whisper.node 바인딩이 확률을 내보내지 않아 `confidence`가 항상 NULL이다.
 - **beam search**: `beamSize: 5`를 넘기지만 whisper.node 1.0.22는 greedy로 고정해 적용되지 않는다(§5-1).
 - **용어 인식**: whisper.cpp에는 hotword/keyword boosting이 없어 initial_prompt와 후보정(§12)으로만 대응한다.

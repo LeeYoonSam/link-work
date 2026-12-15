@@ -27,6 +27,16 @@ export const UNEXPECTED_STOP_ERROR =
 export const SYSTEM_AUDIO_PERMISSION_ERROR =
   '시스템 오디오 권한이 없어 마이크만 녹음합니다. (시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음)'
 
+// 마이크 트랙이 끝났을 때(블루투스 이어폰 연결·해제로 기본 입력 장치가 바뀜, 장치 분리,
+// Chrome의 무입력 감지 등) 다시 연결을 시도하는 지연. 장치 전환이 끝나기를 잠시 기다린다.
+export const MIC_RECOVERY_DELAYS_MS = [300, 1500, 4000]
+export const MIC_RECONNECTING_NOTICE = '마이크 연결이 끊겨 다시 연결하는 중입니다…'
+export const MIC_RECONNECTED_NOTICE =
+  '마이크 장치가 바뀌어 다시 연결했습니다. 녹음은 계속됩니다. 끊긴 몇 초는 소리가 비어 있습니다.'
+// 마이크를 다시 잡지 못했지만 시스템 오디오(상대 음성)는 살아 있어 녹음을 계속하는 경우
+export const MIC_LOST_SYSTEM_CONTINUES_ERROR =
+  '마이크를 다시 연결하지 못해 내 목소리는 녹음되지 않습니다. 상대 음성(시스템 오디오)은 계속 녹음합니다.'
+
 // 녹음 도중 시스템 오디오 트랙이 끊긴 경우 — 녹음은 계속하고 경고만 띄운다
 export const SYSTEM_AUDIO_LOST_ERROR =
   '시스템 오디오가 끊겨 이후 구간은 상대방 음성이 녹음되지 않습니다. 마이크 녹음은 계속됩니다.'
@@ -56,6 +66,38 @@ interface RecorderStore {
 const PREFERRED_MIME = 'audio/webm;codecs=opus'
 const FALLBACK_MIME = 'audio/webm'
 
+// noiseSuppression은 끈다: docs/MEETING_RECORDING.md §11이 노이즈 억제가 large 계열
+// whisper의 WER과 화자분리 DER을 악화시킨다는 이유로 후처리에서 금지했는데,
+// 입력 단계에서 켜 두면 같은 열화가 그대로 들어가 모순이다.
+// echoCancellation은 스피커로 나온 상대 음성이 마이크(L)에 섞이는 것을 막으므로 유지한다.
+const MIC_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: false,
+  channelCount: 1
+}
+const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: MIC_AUDIO_CONSTRAINTS }
+
+// 끊긴 마이크와 같은 장치가 아직 있으면 그 장치 id. 기본 입력이 블루투스 이어폰으로 바뀐 경우
+// 원래 쓰던 마이크(예: 내장 마이크)를 계속 쓰기 위해서다 — 이어폰 마이크를 열면 이어폰이 통화
+// 모드로 바뀌어 음질이 떨어진다. 'default' 트랙의 라벨은 'Default - <장치 이름>' 꼴이다.
+async function findSameMicDeviceId(lostLabel: string): Promise<string | null> {
+  const name = lostLabel.replace(/^Default - /, '').trim()
+  if (!name || typeof navigator.mediaDevices.enumerateDevices !== 'function') return null
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const same = devices.find(
+      (d) =>
+        d.kind === 'audioinput' &&
+        d.deviceId !== 'default' &&
+        d.deviceId !== 'communications' &&
+        d.label === name
+    )
+    return same?.deviceId ?? null
+  } catch {
+    return null
+  }
+}
+
 function getSupportedMime(): string {
   if (MediaRecorder.isTypeSupported(PREFERRED_MIME)) return PREFERRED_MIME
   if (MediaRecorder.isTypeSupported(FALLBACK_MIME)) return FALLBACK_MIME
@@ -77,6 +119,15 @@ let accumulated = 0 // 이전 구간까지 누적 ms
 let timerId: number | null = null
 
 let analyser: AnalyserNode | null = null
+// 마이크 소스 노드와 그 소스를 꽂는 녹음 입력(스테레오면 merger 0번, mono면 destination).
+// 마이크가 끊기면 새 스트림의 소스로 갈아 끼운다 — 녹음기는 destination 스트림을 녹음하므로
+// 녹음기를 다시 만들 필요가 없다.
+let micSource: MediaStreamAudioSourceNode | null = null
+let micSink: { node: AudioNode; input: number } | null = null
+// 마이크 복구를 진행 중인 세션 번호(같은 세션에서 중복 복구 방지)
+let micRecoverySession = 0
+// 이번 녹음에서 시스템 오디오 트랙이 끊겼는지 — 마이크 복구 안내가 그 경고를 가리지 않게 한다
+let systemAudioLost = false
 let rafId: number | null = null
 
 // stop() 진행 상태 — 중복 호출 시 같은 Promise를 돌려주고, onstop/타임아웃 중 먼저 온 쪽으로 끝낸다
@@ -88,6 +139,21 @@ let stopRequested = false
 
 // 녹음 세션 번호 — reset/새 start 이후 늦게 도착한 이전 녹음기의 이벤트를 무시한다
 let session = 0
+
+const RECORDER_STOPPED_BODY =
+  '녹음기가 예기치 않게 멈췄습니다. 앱에서 종료 및 저장을 눌러 지금까지의 녹음을 저장하세요.'
+const MIC_LOST_BODY =
+  '마이크 입력이 끊겼습니다. 앱에서 종료 및 저장을 눌러 지금까지의 녹음을 저장하세요.'
+
+// 녹음 이상을 앱 밖에서도 알 수 있게 시스템 알림을 띄운다(회의 중에는 앱을 보고 있지 않다).
+function notifyRecording(title: string, body: string): void {
+  try {
+    if (typeof Notification === 'undefined') return
+    new Notification(title, { body })
+  } catch {
+    // 알림을 못 띄워도 화면 안내는 남는다
+  }
+}
 
 export const useRecorderStore = create<RecorderStore>((set, get) => {
   const startLevelLoop = (): void => {
@@ -160,14 +226,113 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
       audioCtx = null
     }
     analyser = null
+    micSource = null
+    micSink = null
   }
 
-  // 녹음이 요청 없이 끊겼을 때(onerror·예기치 않은 onstop·마이크 트랙 종료).
+  // 녹음이 요청 없이 끊겼을 때(onerror·예기치 않은 onstop·마이크 복구 실패).
   // state는 그대로 두어 사용자가 '종료 및 저장'으로 지금까지의 청크를 저장할 수 있게 한다.
-  const handleUnexpectedStop = (): void => {
+  // 녹음기가 아직 돌고 있으면(마이크만 잃은 경우) 일시정지해 무음이 파일에 쌓이지 않게 한다 —
+  // 멈춘 타이머와 파일 길이가 어긋나지 않고, 사용자가 늦게 알아채도 파일이 무음으로 길어지지 않는다.
+  const handleUnexpectedStop = (body: string = RECORDER_STOPPED_BODY): void => {
     if (stopRequested) return
     freezeElapsed()
+    if (mediaRecorder?.state === 'recording') {
+      try {
+        mediaRecorder.pause()
+      } catch {
+        // 상태가 꼬였으면 그대로 둔다 — stop()이 지금까지의 청크로 끝낸다
+      }
+    }
     set({ error: UNEXPECTED_STOP_ERROR })
+    notifyRecording('LinkWork 녹음이 멈췄습니다', body)
+  }
+
+  const hasLiveTrack = (stream: MediaStream | null): boolean =>
+    !!stream && stream.getAudioTracks().some((t) => t.readyState === 'live')
+
+  // 마이크 트랙이 끝나면 복구를 시도한다
+  const watchMicTrack = (mic: MediaStream, mySession: number): void => {
+    mic.getAudioTracks().forEach((t) =>
+      t.addEventListener('ended', () => {
+        if (mySession !== session) return
+        if (mic !== micStream) return // 이미 갈아 끼운 이전 스트림
+        void recoverMic(mySession, t.label)
+      })
+    )
+  }
+
+  // 마이크를 다시 잡아 같은 녹음 입력에 꽂는다. 녹음기·타이머는 계속 돈다(그 사이는 무음).
+  // 끊긴 장치가 남아 있으면 그 장치를, 없으면 시스템 기본 입력을 잡는다.
+  // MIC_RECOVERY_DELAYS_MS만큼 시도하고 모두 실패하면, 시스템 오디오가 살아 있으면 그것만
+  // 계속 녹음하고 아니면 handleUnexpectedStop으로 넘긴다.
+  const recoverMic = async (mySession: number, lostLabel = ''): Promise<void> => {
+    if (stopRequested || micRecoverySession === mySession) return
+    // 녹음기가 이미 멈췄으면(onerror·요청 없는 onstop) 다시 연결해도 녹음되지 않는다 —
+    // 떠 있는 녹음 중단 안내를 덮지 않는다.
+    if (!mediaRecorder || mediaRecorder.state === 'inactive') return
+    if (get().error === UNEXPECTED_STOP_ERROR) return
+    micRecoverySession = mySession
+    set({ error: MIC_RECONNECTING_NOTICE })
+    const alive = (): boolean => mySession === session && !stopRequested
+    try {
+      for (const delay of MIC_RECOVERY_DELAYS_MS) {
+        await new Promise((r) => setTimeout(r, delay))
+        if (!alive()) return
+        const sameId = await findSameMicDeviceId(lostLabel)
+        const candidates: MediaStreamConstraints[] = sameId
+          ? [{ audio: { ...MIC_AUDIO_CONSTRAINTS, deviceId: { exact: sameId } } }, MIC_CONSTRAINTS]
+          : [MIC_CONSTRAINTS]
+        let mic: MediaStream | null = null
+        for (const constraints of candidates) {
+          try {
+            mic = await navigator.mediaDevices.getUserMedia(constraints)
+            break
+          } catch {
+            // 다음 후보로
+          }
+        }
+        if (!mic) continue
+        const tracks = mic.getAudioTracks()
+        if (!alive() || !audioCtx || !analyser || !micSink || tracks.length === 0) {
+          mic.getTracks().forEach((t) => t.stop())
+          if (!alive()) return
+          continue
+        }
+        if (tracks.some((t) => t.readyState !== 'live')) {
+          mic.getTracks().forEach((t) => t.stop())
+          continue
+        }
+        const source = audioCtx.createMediaStreamSource(mic)
+        source.connect(analyser)
+        source.connect(micSink.node, 0, micSink.input)
+        try {
+          micSource?.disconnect()
+        } catch {
+          // 이미 끊긴 노드 — 무시
+        }
+        micStream?.getTracks().forEach((t) => t.stop())
+        micStream = mic
+        micSource = source
+        watchMicTrack(mic, mySession)
+        set({
+          error: systemAudioLost
+            ? `${MIC_RECONNECTED_NOTICE} ${SYSTEM_AUDIO_LOST_ERROR}`
+            : MIC_RECONNECTED_NOTICE
+        })
+        return
+      }
+      if (!alive()) return
+      if (hasLiveTrack(systemStream)) {
+        // 상대 음성은 아직 들어온다 — 녹음을 멈추지 않는다(멈추면 상대 발언까지 잃는다)
+        set({ error: MIC_LOST_SYSTEM_CONTINUES_ERROR })
+        notifyRecording('LinkWork 마이크가 끊겼습니다', MIC_LOST_SYSTEM_CONTINUES_ERROR)
+        return
+      }
+      handleUnexpectedStop(MIC_LOST_BODY)
+    } finally {
+      if (micRecoverySession === mySession) micRecoverySession = 0
+    }
   }
 
   // 모든 트랙과 AudioContext 정리
@@ -182,6 +347,8 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
     systemStream = null
 
     analyser = null
+    micSource = null
+    micSink = null
     mediaRecorder = null
     chunks = []
     accumulated = 0
@@ -215,20 +382,11 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
     start: async (opts) => {
       const mySession = ++session
       set({ error: null, draftId: opts.draftId, lastResult: null })
+      systemAudioLost = false
 
       try {
-        // 1) 마이크 스트림 획득
-        // noiseSuppression은 끈다: docs/MEETING_RECORDING.md §11이 노이즈 억제가 large 계열
-        // whisper의 WER과 화자분리 DER을 악화시킨다는 이유로 후처리에서 금지했는데,
-        // 입력 단계에서 켜 두면 같은 열화가 그대로 들어가 모순이다.
-        // echoCancellation은 스피커로 나온 상대 음성이 마이크(L)에 섞이는 것을 막으므로 유지한다.
-        const mic = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: false,
-            channelCount: 1
-          }
-        })
+        // 1) 마이크 스트림 획득 (제약 조건은 MIC_CONSTRAINTS 주석 참고)
+        const mic = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS)
         micStream = mic
 
         // 2) 시스템 오디오 획득 시도 (mic+system 요청 시)
@@ -269,20 +427,22 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
         audioCtx = ctx
 
         // 마이크 소스
-        const micSource = ctx.createMediaStreamSource(mic)
+        const micSourceNode = ctx.createMediaStreamSource(mic)
+        micSource = micSourceNode
 
         // 레벨미터용 AnalyserNode (마이크 신호 기준)
         const analyserNode = ctx.createAnalyser()
         analyserNode.fftSize = 1024
         analyser = analyserNode
-        micSource.connect(analyserNode)
+        micSourceNode.connect(analyserNode)
 
         const dest = ctx.createMediaStreamDestination()
 
         if (sysStream) {
           // mic=L / system=R 스테레오 분리 → 채널 기반 화자분리('나'/'상대')에 사용
           const merger = ctx.createChannelMerger(2)
-          micSource.connect(merger, 0, 0)
+          micSourceNode.connect(merger, 0, 0)
+          micSink = { node: merger, input: 0 }
           const sysSource = ctx.createMediaStreamSource(sysStream)
           sysSource.connect(merger, 0, 1)
           merger.connect(dest)
@@ -291,7 +451,8 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
           // '2채널인 척'했지만 L≈R이라 채널 분리가 무의미했고 화자 1명으로 붕괴했다.)
           // mono 저장 시 채널 에너지가 없어 main에서 source를 'mic'으로 강등하고,
           // sherpa 임베딩 기반 다화자 분리로 처리한다.
-          micSource.connect(dest)
+          micSourceNode.connect(dest)
+          micSink = { node: dest, input: 0 }
         }
 
         // 4) MediaRecorder 설정
@@ -325,13 +486,8 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
           handleUnexpectedStop()
         }
 
-        // 마이크 장치가 빠지거나 권한이 회수되면 트랙이 끝난다
-        mic.getAudioTracks().forEach((t) =>
-          t.addEventListener('ended', () => {
-            if (mySession !== session) return
-            handleUnexpectedStop()
-          })
-        )
+        // 마이크 장치가 빠지거나 기본 입력 장치가 바뀌면 트랙이 끝난다 → 다시 연결한다
+        watchMicTrack(mic, mySession)
 
         // 시스템 오디오가 도중에 끊겨도(권한 회수·출력 장치 변경 등) 녹음은 멈추지 않는다.
         // 마이크용 handleUnexpectedStop은 타이머를 멈추므로 쓰지 않고 경고만 띄운다.
@@ -339,8 +495,15 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
           t.addEventListener('ended', () => {
             if (mySession !== session) return
             if (stopRequested) return
-            // 더 심각한 녹음 중단 안내가 떠 있으면 덮어쓰지 않는다
-            if (get().error === UNEXPECTED_STOP_ERROR) return
+            systemAudioLost = true
+            // 더 심각한 녹음 중단·마이크 복구 안내가 떠 있으면 덮어쓰지 않는다
+            const current = get().error
+            if (
+              current === UNEXPECTED_STOP_ERROR ||
+              current === MIC_RECONNECTING_NOTICE ||
+              current === MIC_LOST_SYSTEM_CONTINUES_ERROR
+            )
+              return
             set({ error: SYSTEM_AUDIO_LOST_ERROR })
           })
         )
@@ -378,6 +541,11 @@ export const useRecorderStore = create<RecorderStore>((set, get) => {
       startTimer()
       startLevelLoop()
       set({ state: 'recording' })
+      // 일시정지 중에 마이크가 끊겨 복구하지 못했으면, 그대로 재개하면 무음만 쌓인다 — 다시 연결한다
+      if (!hasLiveTrack(micStream)) {
+        const lostLabel = micStream?.getAudioTracks()[0]?.label ?? ''
+        void recoverMic(session, lostLabel)
+      }
     },
 
     // 절대 무한 대기하지 않는다: 이미 멈춘 녹음기는 즉시, 그 외엔 onstop 또는

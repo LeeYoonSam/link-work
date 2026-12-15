@@ -19,6 +19,7 @@ import { useNavigationStore } from './stores/navigationStore'
 import { useAssistantStore } from './stores/assistantStore'
 import { useQuickAddStore } from './stores/quickAddStore'
 import { installRecorderBridge } from './stores/recorderSession'
+import { useRecordingStore } from './stores/recordingStore'
 import { installDataSync } from './stores/dataSync'
 import { installAiStreamSync } from './stores/aiChatStore'
 import { resolveStartView } from './utils/startView'
@@ -40,6 +41,11 @@ function App(): React.ReactNode {
 
   // 녹음 상태를 main의 창 닫기/앱 종료 가드에 알리고 저장 명령을 받는다(메인 창에서 1회).
   useEffect(() => installRecorderBridge(), [])
+
+  // 회의 처리 진행률(recording:stream)을 화면과 무관하게 받는다(메인 창에서 1회).
+  // 녹음 화면에서만 구독하면 다른 메뉴에 있는 동안 온 '완료'를 놓쳐, 끝난 회의에
+  // 진행 바('무음 정리 1%')가 계속 남는다.
+  useEffect(() => useRecordingStore.getState().subscribeStream(), [])
 
   // 다른 경로의 변경(ai:dataChanged, assistant:changed, 창 focus)을 열린 화면에 반영한다(메인 창에서 1회).
   useEffect(() => installDataSync(), [])

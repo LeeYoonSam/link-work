@@ -130,6 +130,34 @@ interface RecordingStore {
   subscribeStream: () => () => void
 }
 
+// 다시 처리가 진행 중인 회의 id(원본 변환 + 처리 + 요약)
+const reprocessInFlight = new Set<number>()
+
+// 녹음 Blob을 16kHz mono WAV로 바꿔 저장한다. 변환·저장 실패는 throw.
+async function saveAsWav(meetingId: number, blob: Blob, durationMs: number | null): Promise<void> {
+  const converted = await blobToWav16kMono(blob, { durationMs })
+  await window.api.recording.saveAudio(
+    meetingId,
+    converted.wav,
+    {
+      mime: 'audio/wav',
+      durationMs: converted.durationMs > 0 ? converted.durationMs : (durationMs ?? 0)
+    },
+    converted.channelEnergy
+  )
+}
+
+// 저장된 오디오가 WAV가 아니면(변환 실패로 원본만 남은 녹음) 파일을 읽어 WAV로 바꿔 다시 저장한다.
+export async function ensureWavAudio(meetingId: number): Promise<boolean> {
+  const detail = await window.api.recording.get(meetingId)
+  const meeting = detail?.meeting
+  if (!meeting?.audio_path || /\.wav$/i.test(meeting.audio_path)) return false
+  const res = await fetch(`linkwork-media://audio/${encodeURIComponent(meeting.audio_path)}`)
+  if (!res.ok) throw new Error(`녹음 파일을 읽지 못했습니다 (${res.status})`)
+  await saveAsWav(meetingId, await res.blob(), meeting.duration_ms)
+  return true
+}
+
 export const useRecordingStore = create<RecordingStore>((set, get) => ({
   meetings: [],
   current: null,
@@ -199,29 +227,18 @@ export const useRecordingStore = create<RecordingStore>((set, get) => ({
   },
 
   saveRecording: async (meetingId, blob, durationMs, mime) => {
-    // 오디오 저장 — whisper 입력 포맷(16kHz mono WAV)으로 변환해 저장한다.
-    // WAV는 duration 메타데이터도 갖춰 재생 표시가 정확하다.
-    // 변환 실패 시 원본(webm)을 저장하고 폴백 전사로 진행한다.
-    let bytes: ArrayBuffer
-    let saveMime = mime
-    let saveDuration = durationMs
-    let channelEnergy: { hopMs: number; left: number[]; right: number[] } | null = null
+    // 1) 원본(webm)을 먼저 디스크에 둔다. 긴 녹음의 WAV 변환은 메모리를 많이 쓰는데, 변환 중
+    //    렌더러가 죽거나 변환이 실패해도 녹음은 남아 '다시 처리'로 변환부터 다시 할 수 있다.
+    await window.api.recording.saveAudio(meetingId, await blob.arrayBuffer(), { mime, durationMs }, null)
+
+    // 2) whisper 입력 포맷(16kHz mono WAV)으로 바꿔 교체 저장한다(main이 이전 webm을 지운다).
+    //    WAV는 duration 메타데이터도 갖춰 재생 표시가 정확하다.
     try {
-      const converted = await blobToWav16kMono(blob)
-      bytes = converted.wav
-      saveMime = 'audio/wav'
-      if (converted.durationMs > 0) saveDuration = converted.durationMs
-      channelEnergy = converted.channelEnergy
+      await saveAsWav(meetingId, blob, durationMs)
     } catch (convErr) {
-      console.warn('[recordingStore] WAV 변환 실패, 원본 저장:', convErr)
-      bytes = await blob.arrayBuffer()
+      // 원본만 남는다 — 처리는 알기 쉬운 문구로 실패하고 '다시 처리'가 변환을 다시 시도한다.
+      console.warn('[recordingStore] WAV 변환 실패, 원본만 저장:', convErr)
     }
-    await window.api.recording.saveAudio(
-      meetingId,
-      bytes,
-      { mime: saveMime, durationMs: saveDuration },
-      channelEnergy
-    )
     await get().fetchMeetings()
     await get().refreshCurrent()
   },
@@ -275,7 +292,18 @@ export const useRecordingStore = create<RecordingStore>((set, get) => ({
   },
 
   reprocessMeeting: async (id, fast = false) => {
+    // 같은 회의의 다시 처리가 겹치면 원본 변환이 두 번 돌고(긴 녹음은 메모리 두 배) 두 번째 처리
+    // 호출이 중복 오류로 첫 처리의 진행 표시를 지운다. 버튼 상태는 화면을 떠나면 사라지므로 여기서 막는다.
+    if (reprocessInFlight.has(id)) return
+    reprocessInFlight.add(id)
     try {
+      // 원본(webm)만 남은 녹음(변환 실패분)은 먼저 WAV로 바꾼다. 실패해도 처리를 부르면
+      // main이 알기 쉬운 문구로 실패시킨다.
+      try {
+        await ensureWavAudio(id)
+      } catch (convErr) {
+        console.warn('[recordingStore] 원본 녹음 WAV 변환 실패:', convErr)
+      }
       const processResult = await window.api.recording.process(
         id,
         fast ? { skipTranscribe: true } : undefined
@@ -286,6 +314,8 @@ export const useRecordingStore = create<RecordingStore>((set, get) => ({
       }
     } catch (err) {
       console.error('[recordingStore] reprocessMeeting error:', err)
+    } finally {
+      reprocessInFlight.delete(id)
     }
   },
 
