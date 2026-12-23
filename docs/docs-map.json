@@ -112,7 +112,7 @@
         "src/renderer/src/components/recording/**",
         "src/renderer/src/components/settings/sections/RecordingSection.tsx",
         "src/renderer/src/stores/{recorderSession,recorderStore,recordingStore,recognitionAidsStore}.ts",
-        "src/renderer/src/utils/{audio,webm-demux,pcm-stream,processing-progress,assignMarksToTopics,speakerCountPrompt,speakerScope,talkShare}.ts"
+        "src/renderer/src/utils/{audio,webm-demux,pcm-stream,processing-progress,assignMarksToTopics,speakerCountPrompt,speakerScope,talkShare,timelineSearch}.ts"
       ],
       "docs": ["docs/MEETING_RECORDING.md"]
     },

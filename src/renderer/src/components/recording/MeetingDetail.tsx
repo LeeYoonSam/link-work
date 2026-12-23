@@ -735,6 +735,7 @@ export default function MeetingDetailView({ onClose }: Props): React.ReactNode {
       <div className="flex-1 overflow-y-auto px-5 py-4 min-h-0">
         {tab === 'timeline' && (
           <SpeakerTimeline
+            key={meeting.id}
             segments={segments}
             speakers={speakers}
             cuts={cuts}

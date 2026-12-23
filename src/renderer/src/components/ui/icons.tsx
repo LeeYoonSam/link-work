@@ -134,6 +134,14 @@ export function ChevronDownIcon(p: IconProps): React.ReactNode {
   )
 }
 
+export function ChevronUpIcon(p: IconProps): React.ReactNode {
+  return (
+    <Svg {...p}>
+      <path d="m18 15-6-6-6 6" />
+    </Svg>
+  )
+}
+
 export function ImageIcon(p: IconProps): React.ReactNode {
   return (
     <Svg {...p}>

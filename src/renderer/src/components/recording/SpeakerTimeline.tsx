@@ -3,7 +3,14 @@ import { useRecordingStore } from '../../stores/recordingStore'
 import type { MeetingCut, MeetingSegment, MeetingSpeaker, ReassignScope } from '../../types'
 import { planReassignIds, SCOPE_LABELS } from '../../utils/speakerScope'
 import { computeTalkShare, formatTalkMs } from '../../utils/talkShare'
+import {
+  countHitsBySpeaker,
+  searchTimeline,
+  splitByRanges,
+  type TextRange
+} from '../../utils/timelineSearch'
 import { EmptyState, PencilIcon } from '../ui'
+import TimelineSearchBar, { type SpeakerFilter } from './TimelineSearchBar'
 
 interface Props {
   segments: MeetingSegment[]
@@ -80,6 +87,99 @@ export default function SpeakerTimeline({
     }
     return candidate
   }, [sortedSegments, currentMs])
+
+  // 발언 검색: 기억나는 말로 누가 말했는지, 어느 대목이었는지 찾는다
+  const [query, setQuery] = useState('')
+  const [pickedSpeaker, setPickedSpeaker] = useState<SpeakerFilter>(undefined)
+  const [showAll, setShowAll] = useState(false)
+  const [focusSegId, setFocusSegId] = useState<number | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  // 재생 위치 자동 스크롤 허용 여부. 검색 중에는 재생이 목록을 끌고 가지 않게 끈다
+  const followRef = useRef(true)
+  // 검색을 끝냈을 때 돌아갈 마지막 결과
+  const lastFocusRef = useRef<number | null>(null)
+
+  const search = useMemo(() => searchTimeline(sortedSegments, query), [sortedSegments, query])
+  const searching = search != null
+  const speakerCounts = useMemo(() => countHitsBySpeaker(search?.hits ?? []), [search])
+  // 고른 화자가 병합·삭제로 사라졌으면 거르지 않는다
+  const speakerFilter =
+    pickedSpeaker != null && !speakerMap.has(pickedSpeaker) ? undefined : pickedSpeaker
+  const hits = useMemo(
+    () =>
+      (search?.hits ?? []).filter(
+        (h) => speakerFilter === undefined || h.speakerId === speakerFilter
+      ),
+    [search, speakerFilter]
+  )
+  const hitSegIds = useMemo(() => new Set(hits.flatMap((h) => h.segmentIds)), [hits])
+  // 보던 결과가 새 검색에도 있으면 유지하고, 없으면 첫 결과를 본다
+  const focusIndex =
+    hits.length === 0
+      ? -1
+      : Math.max(
+          0,
+          hits.findIndex((h) => focusSegId != null && h.segmentIds.includes(focusSegId))
+        )
+  const focusHit = focusIndex >= 0 ? hits[focusIndex] : null
+  const focusAnchorId = focusHit?.segmentIds[0] ?? null
+
+  const scrollToSegment = useCallback((segId: number) => {
+    listRef.current?.querySelector(`[data-seg-id="${segId}"]`)?.scrollIntoView({ block: 'center' })
+  }, [])
+
+  // 보는 결과가 바뀌면 그 발언으로 옮긴다. 검색을 지우면 마지막 결과 자리의 전체 대화로 돌아간다.
+  // 행의 자동 스크롤 effect(자식)가 먼저 돌므로, followRef 를 여기서 켜야 그 effect 와 겹치지 않는다
+  useEffect(() => {
+    if (searching) {
+      followRef.current = false
+      lastFocusRef.current = focusAnchorId
+      if (focusAnchorId != null) scrollToSegment(focusAnchorId)
+      return
+    }
+    if (followRef.current) return
+    followRef.current = true
+    const target = lastFocusRef.current ?? activeSegId
+    if (target != null) scrollToSegment(target)
+  }, [searching, query, speakerFilter, showAll, focusAnchorId])
+
+  const handleQueryChange = (next: string): void => {
+    setQuery(next)
+    if (next) return
+    setPickedSpeaker(undefined)
+    setShowAll(false)
+    setFocusSegId(null)
+  }
+
+  const moveFocus = (step: 1 | -1): void => {
+    if (hits.length === 0) return
+    const next = hits[(focusIndex + step + hits.length) % hits.length].segmentIds[0]
+    setFocusSegId(next)
+    // 결과가 하나뿐이면 effect 가 돌지 않으므로 여기서 다시 보여 준다
+    if (next === focusAnchorId) scrollToSegment(next)
+  }
+
+  // 찾은 발언의 앞뒤 대화를 본다
+  const handleShowContext = useCallback((segId: number) => {
+    setFocusSegId(segId)
+    setShowAll(true)
+  }, [])
+
+  // ⌘F: 검색 칸으로 간다. 한글 자판에서는 key 가 'ㄹ' 이라 code 로 판정한다
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.code !== 'KeyF' || !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      e.preventDefault()
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const visibleSegments =
+    searching && !showAll ? sortedSegments.filter((s) => hitSegIds.has(s.id)) : sortedSegments
 
   // onReassign을 안정화해 currentMs 변동 시에도 SegmentRow memo가 깨지지 않게 한다
   const handleReassign = useCallback(
@@ -198,7 +298,16 @@ export default function SpeakerTimeline({
                     left: `${left}%`,
                     width: `${width}%`,
                     backgroundColor: isCut ? '#D1D5DB' : (spk?.color ?? '#9CA3AF'),
-                    opacity: isCut ? 0.4 : seg.id === activeSegId ? 1 : 0.75
+                    // 검색 중에는 찾은 발언의 위치만 또렷하게 보인다
+                    opacity: searching
+                      ? hitSegIds.has(seg.id)
+                        ? 1
+                        : 0.15
+                      : isCut
+                        ? 0.4
+                        : seg.id === activeSegId
+                          ? 1
+                          : 0.75
                   }}
                   title={`${spk ? speakerName(spk) : '?'} · ${formatMs(seg.start_ms)}`}
                 />
@@ -226,9 +335,34 @@ export default function SpeakerTimeline({
         </div>
       )}
 
-      {/* 세그먼트 목록 */}
-      <div className="space-y-1">
-        {sortedSegments.map((seg) => (
+      <TimelineSearchBar
+        inputRef={searchInputRef}
+        query={query}
+        onQueryChange={handleQueryChange}
+        searching={searching}
+        speakerCounts={speakerCounts}
+        speakerMap={speakerMap}
+        speakerFilter={speakerFilter}
+        onSpeakerFilter={setPickedSpeaker}
+        focusIndex={focusIndex}
+        hitCount={hits.length}
+        onMove={moveFocus}
+        showAll={showAll}
+        onShowAll={setShowAll}
+      />
+
+      {searching && hits.length === 0 && (
+        <EmptyState compact>
+          <p className="text-xs text-gray-500">찾는 발언이 없습니다</p>
+          <p className="mt-1 text-[11px] text-gray-400">
+            기억나는 단어만 띄어 써 보세요. 순서와 띄어쓰기는 달라도 됩니다.
+          </p>
+        </EmptyState>
+      )}
+
+      {/* 세그먼트 목록 (검색 중에는 찾은 발언만, '전체 대화'를 고르면 모두) */}
+      <div ref={listRef} className="space-y-1">
+        {visibleSegments.map((seg) => (
           <SegmentRow
             key={seg.id}
             segment={seg}
@@ -238,6 +372,10 @@ export default function SpeakerTimeline({
             enabledCuts={enabledCuts}
             meetingId={meetingId}
             isActive={seg.id === activeSegId}
+            followRef={followRef}
+            matchRanges={hitSegIds.has(seg.id) ? search?.ranges.get(seg.id) : undefined}
+            isFocusedHit={focusHit?.segmentIds.includes(seg.id) ?? false}
+            onShowContext={searching && !showAll ? handleShowContext : undefined}
             onSeek={onSeek}
             onReassign={handleReassign}
             onUpdateText={handleUpdateText}
@@ -276,6 +414,10 @@ const SegmentRow = memo(function SegmentRow({
   enabledCuts,
   meetingId: _meetingId,
   isActive,
+  followRef,
+  matchRanges,
+  isFocusedHit,
+  onShowContext,
   onSeek,
   onReassign,
   onUpdateText,
@@ -288,6 +430,13 @@ const SegmentRow = memo(function SegmentRow({
   enabledCuts: MeetingCut[]
   meetingId: number | undefined
   isActive: boolean
+  followRef: React.RefObject<boolean>
+  // 검색어와 맞은 글자 구간
+  matchRanges: TextRange[] | undefined
+  // 지금 보는 검색 결과인지
+  isFocusedHit: boolean
+  // 있으면 '앞뒤 대화' 버튼을 보인다
+  onShowContext: ((segId: number) => void) | undefined
   onSeek: (ms: number) => void
   onReassign: (
     segId: number,
@@ -308,9 +457,9 @@ const SegmentRow = memo(function SegmentRow({
   const [newSpeakerName, setNewSpeakerName] = useState('')
   const rowRef = useRef<HTMLDivElement>(null)
 
-  // 재생이 이 세그먼트에 진입하면 화면 중앙으로 부드럽게 스크롤 (편집 중에는 방해하지 않음)
+  // 재생이 이 세그먼트에 진입하면 화면 중앙으로 부드럽게 스크롤 (편집·검색 중에는 방해하지 않음)
   useEffect(() => {
-    if (isActive && !editing) {
+    if (isActive && !editing && followRef.current) {
       rowRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     }
   }, [isActive, editing])
@@ -405,8 +554,13 @@ const SegmentRow = memo(function SegmentRow({
     <div>
       <div
         ref={rowRef}
+        data-seg-id={segment.id}
         className={`group flex items-start gap-2 px-2 py-1.5 rounded-md transition-colors scroll-mt-2 ${
-          isActive ? 'bg-blue-50 ring-1 ring-blue-200' : isCut ? 'opacity-40' : 'hover:bg-gray-100'
+          isFocusedHit
+            ? 'bg-amber-50 ring-1 ring-amber-300'
+            : isActive
+              ? 'bg-blue-50 ring-1 ring-blue-200'
+              : isCut ? 'opacity-40' : 'hover:bg-gray-100'
         }`}
       >
         {/* 화자 칩 + 재할당 드롭다운 */}
@@ -568,13 +722,33 @@ const SegmentRow = memo(function SegmentRow({
               onDoubleClick={startEdit}
               title="클릭: 이 위치로 이동 · 더블클릭: 내용 수정"
             >
-              {segment.text || <span className="text-gray-300 italic">발언 없음</span>}
+              {(matchRanges
+                ? splitByRanges(segment.text, matchRanges).map((part, i) =>
+                    part.hit ? (
+                      <mark key={i} className="bg-yellow-200 text-inherit rounded-sm">
+                        {part.text}
+                      </mark>
+                    ) : (
+                      part.text
+                    )
+                  )
+                : segment.text) || <span className="text-gray-300 italic">발언 없음</span>}
               {segment.text_corrected === 1 && (
                 <span className="ml-1 text-[10px] text-gray-300 align-top" title="수동 수정됨">
                   *
                 </span>
               )}
             </p>
+            {onShowContext && (
+              <button
+                type="button"
+                onClick={() => onShowContext(segment.id)}
+                className="shrink-0 mt-0.5 text-[11px] text-gray-400 hover:text-blue-500 transition-colors"
+                title="전체 대화에서 이 발언의 앞뒤를 봅니다"
+              >
+                앞뒤 대화
+              </button>
+            )}
             {/* 내용 수정 버튼 (hover 시 노출) */}
             <button
               type="button"
